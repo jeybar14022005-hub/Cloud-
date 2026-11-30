@@ -1,0 +1,16 @@
+{
+  "name": "gestion-ecole-primaire",
+  "version": "1.0.0",
+  "description": "Application web de gestion d'école primaire (mono-école) - Cahier des charges Dr Hamdi Hassen, ISG Sousse",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "seed": "node src/seed.js",
+    "test": "node tests/run.js"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "better-sqlite3": "^11.0.0",
+    "express": "^4.19.2"
+  }
+}
