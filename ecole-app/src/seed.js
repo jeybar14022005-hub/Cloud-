@@ -130,6 +130,12 @@ function run() {
 }
 module.exports = { run, AN, PW };
 if (require.main === module) {
-  if (db.prepare('SELECT COUNT(*) n FROM schools').get().n) console.log('Base déjà initialisée.');
-  else run();
+  const noSeed = ['1', 'true', 'yes'].includes(String(process.env.NO_SEED || '').toLowerCase());
+  try {
+    if (noSeed) console.log('Initialisation ignorée (NO_SEED).');
+    else if (db.prepare('SELECT COUNT(*) n FROM schools').get().n) console.log('Base déjà initialisée.');
+    else run();
+  } finally {
+    db.close();
+  }
 }

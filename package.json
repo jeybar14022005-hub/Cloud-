@@ -1,0 +1,17 @@
+{
+  "name": "cloud-ecole-primaire",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Root entrypoint delegating to ecole-app for Render deployments",
+  "main": "ecole-app/src/server.js",
+  "engines": {
+    "node": "22.x || 24.x"
+  },
+  "scripts": {
+    "postinstall": "npm --prefix ecole-app ci --omit=dev",
+    "build": "npm --prefix ecole-app ci --omit=dev",
+    "start": "cd ecole-app && exec node src/server.js",
+    "seed": "npm --prefix ecole-app run seed",
+    "test": "npm --prefix ecole-app test"
+  }
+}
