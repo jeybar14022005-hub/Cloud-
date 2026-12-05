@@ -4,15 +4,16 @@
   "description": "Application web de gestion d'école primaire",
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/seed.js && node src/server.js",
+    "start": "node src/server.js",
     "seed": "node src/seed.js",
-    "test": "node tests/run.js"
+    "test": "node tests/run.js",
+    "test:audit": "node tests/audit.js"
   },
   "engines": {
-    "node": "22.x"
+    "node": "22.x || 24.x"
   },
   "dependencies": {
-    "better-sqlite3": "^11.0.0",
+    "better-sqlite3": "^12.11.1",
     "express": "^4.19.2"
   }
 }

@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: gestion-ecole-primaire
+    runtime: node
+    plan: free
+    rootDir: ecole-app
+    buildCommand: npm ci --omit=dev
+    startCommand: node src/server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: MODE
+        value: mono
+      # Persistent storage (requires a paid Render plan with a disk mounted at /var/data):
+      # - key: DB_PATH
+      #   value: /var/data/ecole-saas.db
+      # - key: UPLOAD_DIR
+      #   value: /var/data/uploads
+    # disk:
+    #   name: ecole-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

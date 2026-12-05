@@ -1,0 +1,14 @@
+node_modules
+data
+uploads
+backups
+docs
+tests
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.log
+.git
+.DS_Store

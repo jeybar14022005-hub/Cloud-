@@ -58,7 +58,8 @@
     else inp = `<input id="${id}" name="${f.n}" type="${f.t || 'text'}" value="${esc(val)}"${req} ${f.step ? `step="${f.step}"` : ''} ${f.min !== undefined ? `min="${f.min}"` : ''}>`;
     return `<div><label for="${id}">${esc(f.l)}${f.req ? ' *' : ''}</label>${inp}</div>`;
   }
-  const formHtml = (fs, v) => `<form class="row" onsubmit="return false">${fs.map(f => field(f, v)).join('')}</form>`;
+  const formHtml = (fs, v) => `<form class="row" data-no-submit>${fs.map(f => field(f, v)).join('')}</form>`;
+  document.addEventListener('submit', e => { if (e.target && e.target.matches('form[data-no-submit]')) e.preventDefault(); });
   function readForm(bg, fs) {
     const o = {}; for (const f of fs) { const el = bg.querySelector(`[name="${f.n}"]`); if (!el) continue;
       if (f.t === 'checkbox') o[f.n] = el.checked ? 1 : 0; else if (el.value !== '') o[f.n] = (f.t === 'number' || (f.t === 'select' && f.num)) ? Number(el.value) : el.value; else o[f.n] = f.t === 'number' ? undefined : ''; }
@@ -305,7 +306,7 @@
   async function viewUsers() {
     const rows = await api('/users');
     setMain(`<div class="bar"><h1 class="grow">Comptes utilisateurs</h1><button class="btn p" id="add">+ Nouveau compte</button></div><div class="card tw"><table class="resp"><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Actif</th><th>RGPD</th><th></th></tr></thead><tbody>${rows.map(u => `<tr><td data-l="Nom">${esc(u.prenom)} ${esc(u.nom)}</td><td data-l="E-mail">${esc(u.email)}</td><td data-l="Rôle"><span class="badge">${ROLES[u.role]}</span></td><td data-l="Actif">${u.actif ? '✅' : '⛔'}</td><td data-l="RGPD">${u.consentement_rgpd ? '✅' : '—'}</td><td class="act"><button class="btn s" data-rp="${u.id}">Réinit. mot de passe</button> <button class="btn s" data-tg="${u.id}" data-a="${u.actif}">${u.actif ? 'Désactiver' : 'Activer'}</button> <button class="btn s d" data-er="${u.id}">Effacer (RGPD)</button></td></tr>`).join('')}</tbody></table></div>`);
-    $('#add').onclick = () => { const fs = [{ n: 'prenom', l: 'Prénom', req: 1 }, { n: 'nom', l: 'Nom', req: 1 }, { n: 'email', l: 'E-mail', t: 'email', req: 1 }, { n: 'role', l: 'Rôle', t: 'select', req: 1, empty: false, opts: Object.entries(ROLES).map(([v, l]) => ({ v, l })) }, { n: 'telephone', l: 'Téléphone' }];
+    $('#add').onclick = () => { const fs = [{ n: 'prenom', l: 'Prénom', req: 1 }, { n: 'nom', l: 'Nom', req: 1 }, { n: 'email', l: 'E-mail', t: 'email', req: 1 }, { n: 'role', l: 'Rôle', t: 'select', req: 1, empty: false, opts: Object.entries(ROLES).filter(([v]) => v !== 'super_admin').map(([v, l]) => ({ v, l })) }, { n: 'telephone', l: 'Téléphone' }];
       modal('Nouveau compte', formHtml(fs), { onOk: async bg => { const r = await api('/users', { method: 'POST', body: readForm(bg, fs) }); route(); modal('Compte créé', `<p>Mot de passe temporaire : <code>${esc(r.mot_de_passe_temporaire)}</code></p><p class="muted">Changement obligatoire à la première connexion. Notez-le : il ne sera plus affiché.</p>`, { cancel: 'Fermer' }); } }); };
     document.querySelector('tbody').onclick = async ev => { const b = ev.target.closest('button'); if (!b) return;
       try {
@@ -315,12 +316,13 @@
       } catch (e) { toast(e.message); } };
   }
   async function viewAudit() {
-    const [a, j] = await Promise.all([api('/audit'), api('/journal-envois')]); let tab = 'a';
+    const canAudit = S.user.role === 'admin' || (S.user.role === 'super_admin' && !!S.ecole);
+    const [a, j] = await Promise.all([canAudit ? api('/audit') : Promise.resolve([]), api('/journal-envois')]); let tab = canAudit ? 'a' : 'j';
     const draw = () => $('#at').innerHTML = tab === 'a'
       ? `<table class="resp"><thead><tr><th>Date</th><th>Utilisateur</th><th>Action</th><th>Entité</th><th>Anciennes → nouvelles valeurs</th></tr></thead><tbody>${a.map(x => `<tr><td data-l="Date">${fdate(x.created_at)}</td><td data-l="Utilisateur">${esc(x.user_email)}</td><td data-l="Action"><span class="badge">${esc(x.action)}</span></td><td data-l="Entité">${esc(x.entite)} ${x.entite_id || ''}</td><td data-l="Valeurs" style="font-size:.78rem;max-width:380px;word-break:break-word">${esc((x.anciennes_valeurs || '').slice(0, 120))} ${x.nouvelles_valeurs ? '→ ' + esc(x.nouvelles_valeurs.slice(0, 120)) : ''}</td></tr>`).join('')}</tbody></table>`
       : `<table class="resp"><thead><tr><th>Date</th><th>Type</th><th>Destinataire</th><th>Canal</th><th>Statut</th><th>Détail</th></tr></thead><tbody>${j.map(x => `<tr><td data-l="Date">${fdate(x.created_at)}</td><td data-l="Type">${esc(x.type)}</td><td data-l="Dest.">${esc(x.dest_email || x.destinataire_email || '')}</td><td data-l="Canal">${esc(x.canal)}</td><td data-l="Statut"><span class="badge ${x.statut === 'envoye' ? 'ok' : x.statut === 'echec' ? 'bad' : 'warn'}">${esc(x.statut)}</span></td><td data-l="Détail">${esc(x.detail || '')}</td></tr>`).join('')}</tbody></table>`;
-    setMain(`<h1>Journaux</h1><div class="tabs" id="tb"><button data-t="a" aria-selected="true">Audit des modifications</button><button data-t="j" aria-selected="false">Journal des envois</button></div><div class="card tw" id="at"></div>`); draw();
-    $('#tb').onclick = e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.t; document.querySelectorAll('#tb button').forEach(x => x.setAttribute('aria-selected', x === b)); draw(); };
+    setMain(`<h1>${canAudit ? 'Journaux' : 'Journal des envois'}</h1>${canAudit ? '<div class="tabs" id="tb"><button data-t="a" aria-selected="true">Audit des modifications</button><button data-t="j" aria-selected="false">Journal des envois</button></div>' : ''}<div class="card tw" id="at"></div>`); draw();
+    const tb = $('#tb'); if (tb) tb.onclick = e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.t; document.querySelectorAll('#tb button').forEach(x => x.setAttribute('aria-selected', x === b)); draw(); };
   }
   async function viewParams() {
     const [p, an] = await Promise.all([api('/parametres'), api('/annees')]);
@@ -347,9 +349,13 @@
       try { const r = await api('/public/pre-inscription', { method: 'POST', body: b }); $('#po').textContent = r.message; $('#po').hidden = false; $('#go').disabled = true; } catch (e) { er.textContent = e.message; er.hidden = false; } };
   }
   function viewLogin() {
+    const isSaas = S.info.mode === 'saas';
+    const demos = isSaas
+      ? [['super@ecole.tn', 'Éditeur SaaS', 'Super2026!'], ['admin@ecole.tn', 'École A', 'Ecole2026!'], ['admin@el-manar.tn', 'École B', 'Ecole2026!'], ['compta@ecole.tn', 'Comptabilité', 'Ecole2026!'], ['prof.amel@ecole.tn', 'Enseignant', 'Ecole2026!'], ['parent1@mail.tn', 'Parent', 'Ecole2026!'], ['eleve1@ecole.tn', 'Élève', 'Ecole2026!']]
+      : [['admin@ecole.tn', 'Administration', 'Ecole2026!'], ['compta@ecole.tn', 'Comptabilité', 'Ecole2026!'], ['prof.amel@ecole.tn', 'Enseignant', 'Ecole2026!'], ['parent1@mail.tn', 'Parent', 'Ecole2026!'], ['eleve1@ecole.tn', 'Élève', 'Ecole2026!']];
     root.innerHTML = `<main class="login" id="main"><div class="box"><div class="brand"><div class="logo">É</div><div><b>${esc(S.info.ecole)}</b><small>Espace de gestion · ${esc(S.info.annee || '')}</small></div></div><h1>Connexion</h1><form id="lf"><label for="em">E-mail</label><input id="em" type="email" autocomplete="username" required><label for="pw">Mot de passe</label><input id="pw" type="password" autocomplete="current-password" required><div class="err" id="le" hidden></div><button class="btn p" style="width:100%;margin-top:14px;justify-content:center">Se connecter</button></form><p style="text-align:center;margin-top:14px"><a href="#/pre-inscription">Pré-inscrire mon enfant</a></p>
-      <div class="demo"><b>Comptes de démonstration</b> (mot de passe : <code>Ecole2026!</code> · éditeur : <code>Super2026!</code>)<br>${[['super@ecole.tn', 'Éditeur SaaS'], ['admin@ecole.tn', 'École A'], ['admin@el-manar.tn', 'École B'], ['compta@ecole.tn', 'Comptabilité'], ['prof.amel@ecole.tn', 'Enseignant'], ['parent1@mail.tn', 'Parent'], ['eleve1@ecole.tn', 'Élève']].map(([e, l]) => `<button type="button" data-e="${e}">${l}</button>`).join(' · ')}</div></div></main>`;
-    root.querySelector('.demo').onclick = e => { const b = e.target.closest('button'); if (b) { $('#em').value = b.dataset.e; $('#pw').value = 'Ecole2026!'; } };
+      <div class="demo"><b>Comptes de démonstration</b> (mot de passe : <code>Ecole2026!</code>${isSaas ? ' · éditeur : <code>Super2026!</code>' : ''})<br>${demos.map(([e, l, p]) => `<button type="button" data-e="${e}" data-p="${p}">${l}</button>`).join(' · ')}</div></div></main>`;
+    root.querySelector('.demo').onclick = e => { const b = e.target.closest('button'); if (b) { $('#em').value = b.dataset.e; $('#pw').value = b.dataset.p || 'Ecole2026!'; } };
     $('#lf').onsubmit = async e => { e.preventDefault(); const er = $('#le'); er.hidden = true;
       try { const r = await api('/auth/login', { method: 'POST', body: { email: $('#em').value, password: $('#pw').value } }); S.token = r.token; localStorage.setItem('token', r.token); S.user = r.user; S.ecole = r.ecole || null; location.hash = r.user.role === 'super_admin' ? '#/ecoles' : '#/accueil'; render(); }
       catch (x) { er.textContent = x.message; er.hidden = false; } };
@@ -454,7 +460,7 @@
       if (ENTS[h] && h !== 'paiements' && !parentView) await viewCrud(h);
       else if (h === 'paiements') await (['parent'].includes(S.user.role) ? viewParentPay() : viewFinance());
       else await VIEWS[h]();
-    } catch (e) { if (e.message !== 'Session expirée') setMain(`<div class="card"><div class="err">${esc(e.message)}</div><button class="btn" onclick="location.reload()">Réessayer</button></div>`); }
+    } catch (e) { if (e.message !== 'Session expirée') { setMain(`<div class="card"><div class="err">${esc(e.message)}</div><button class="btn" type="button" id="retry-btn">Réessayer</button></div>`); const rb = $('#retry-btn'); if (rb) rb.onclick = () => location.reload(); } }
   }
   function consent() { return new Promise(res => { modal('Consentement parental (RGPD)', '<p>Pour utiliser la plateforme, vous consentez au traitement des données de votre enfant (scolarité, paiements, messages) par l\'établissement, conformément au RGPD. Vous pouvez à tout moment exporter vos données ou demander leur effacement.</p>', { ok: 'J\'accepte', cancel: null, onOk: async () => { await api('/auth/consentement', { method: 'POST', body: {} }); S.user.consentement_rgpd = true; res(); } }); }); }
 

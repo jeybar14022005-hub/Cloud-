@@ -5,6 +5,20 @@
   éditeur SaaS (`/api/ecoles`) répond 404 et le jeu de démonstration ne crée qu'une école.
 - `MODE=saas` : mode historique multi-écoles, réservé aux tests d'isolation (`tests/run.js`).
 
+## Déploiement sur Render
+Un Blueprint `render.yaml` est fourni à la racine du dépôt :
+- **Blueprint** : dans Render → *New* → *Blueprint*, sélectionner ce dépôt. Il configure
+  automatiquement `rootDir: ecole-app`, `buildCommand: npm ci --omit=dev`,
+  `startCommand: node src/server.js`, `healthCheckPath: /healthz`, `NODE_VERSION=22` et `NODE_ENV=production`.
+- **Service manuel** : `Root Directory` = `ecole-app` (un `package.json` racine relaie aussi
+  les commandes si le champ reste vide), `Build Command` = `npm ci --omit=dev`,
+  `Start Command` = `npm start` (ou `node server.js` / `node src/server.js`),
+  `Health Check Path` = `/healthz`.
+- **Port** : lu depuis `process.env.PORT` (10000 par défaut sur Render), écoute sur `0.0.0.0`.
+- **Persistance (plan payant)** : monter un *Persistent Disk* sur `/var/data` et définir
+  `DB_PATH=/var/data/ecole-saas.db` et `UPLOAD_DIR=/var/data/uploads`. Sans disque (plan
+  gratuit), la base SQLite est réinitialisée avec le jeu de démonstration à chaque redémarrage.
+
 ## Conteneur
 ```bash
 cp .env.example .env

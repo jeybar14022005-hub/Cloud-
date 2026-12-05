@@ -7,6 +7,7 @@
 process.env.DB_PATH = ':memory:';
 process.env.UPLOAD_DIR = require('os').tmpdir() + '/ecole-saas-tests';
 process.env.NO_SEED = '1';
+process.env.MODE = 'saas';
 const http = require('http');
 const assert = require('assert');
 const db = require('../src/db');

@@ -10,24 +10,37 @@ const { recuPdf, bulletinPdf } = require('./pdf');
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '15mb' }));
 
-const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, '..', 'uploads');
+const UPLOAD_DIR = process.env.UPLOAD_DIR
+  || (process.env.VERCEL ? '/tmp/ecole-uploads' : path.join(__dirname, '..', 'uploads'));
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+// Mode mono-école (défaut, conforme au cahier des charges) : l'espace éditeur SaaS est désactivé.
+const MONO = process.env.MODE !== 'saas';
 
 // ------------------------------------------------------------------ sécurité de base
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'");
-  if (process.env.NODE_ENV === 'production' && req.headers['x-forwarded-proto'] === 'http')
-    return res.redirect(301, 'https://' + req.headers.host + req.url);
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'");
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (process.env.NODE_ENV === 'production' && req.path !== '/healthz' && proto === 'http' && req.headers.host)
+    return res.redirect(req.method === 'GET' || req.method === 'HEAD' ? 301 : 308, 'https://' + req.headers.host + req.url);
   next();
 });
 const tentatives = new Map();
 function limiteLogin(req, res, next) {
-  const k = req.ip; const now = Date.now();
+  const now = Date.now();
+  if (tentatives.size > 1000) {
+    for (const [ip, arr] of tentatives) {
+      const fresh = arr.filter(x => now - x < 15 * 60 * 1000);
+      if (fresh.length) tentatives.set(ip, fresh); else tentatives.delete(ip);
+    }
+  }
+  const k = req.ip || 'unknown';
   const t = (tentatives.get(k) || []).filter(x => now - x < 15 * 60 * 1000);
   if (t.length >= 12) return res.status(429).json({ error: 'Trop de tentatives. Réessayez dans 15 minutes.' });
   t.push(now); tentatives.set(k, t); req._tent = k; next();
@@ -109,8 +122,9 @@ function ecoleParSlug(slug) {
 }
 app.get('/api/public/info', wrap((req, res) => {
   const e = ecoleParSlug(req.query.ecole) || (req.query.ecole ? null : db.prepare("SELECT * FROM schools WHERE status<>'archived' AND deleted_at IS NULL ORDER BY id LIMIT 1").get());
-  if (!e) return res.json({ ecole: 'École', slug: '', annee: '' });
-  res.json({ ecole: e.name, slug: e.slug, annee: e.annee_courante, url: e.url_publique, plan: e.plan });
+  const mode = MONO ? 'mono' : 'saas';
+  if (!e) return res.json({ ecole: 'École', slug: '', annee: '', mode });
+  res.json({ ecole: e.name, slug: e.slug, annee: e.annee_courante, url: e.url_publique, plan: e.plan, mode });
 }));
 app.post('/api/public/pre-inscription', wrap((req, res) => {
   const b = req.body || {};
@@ -126,11 +140,17 @@ app.post('/api/public/pre-inscription', wrap((req, res) => {
   for (const a of db.prepare("SELECT id FROM users WHERE school_id=? AND role IN ('admin','comptable') AND actif=1").all(e.id)) U.notify(e.id, a.id, 'Nouvelle pré-inscription', `${b.eleve_prenom} ${b.eleve_nom}`, '#/inscriptions');
   res.status(201).json({ id: r.lastInsertRowid, message: 'Pré-inscription enregistrée. L\'administration de l\'école la validera prochainement.' });
 }));
-app.get('/healthz', (req, res) => { db.prepare('SELECT 1').get(); res.json({ status: 'ok', uptime: process.uptime(), version: 2 }); });
+app.get('/healthz', (req, res) => {
+  try {
+    db.prepare('SELECT 1').get();
+    res.json({ status: 'ok', uptime: process.uptime(), version: 2 });
+  } catch (e) {
+    console.error('HEALTHZ', e);
+    res.status(503).json({ status: 'error' });
+  }
+});
 
 // ------------------------------------------------------------------ SUPER-ADMINISTRATEUR (éditeur du SaaS)
-// Mode mono-école (défaut, conforme au cahier des charges) : l'espace éditeur SaaS est désactivé.
-const MONO = process.env.MODE !== 'saas';
 app.use('/api/ecoles', (req, res, next) => MONO ? bad(res, 'Espace éditeur indisponible : déploiement mono-école', 404) : next());
 app.get('/api/plans', auth, wrap((req, res) => res.json(db.prepare('SELECT * FROM plans ORDER BY prix_mensuel').all())));
 app.get('/api/ecoles', auth, roles('super_admin'), wrap((req, res) => {
