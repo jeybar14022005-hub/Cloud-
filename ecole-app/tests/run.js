@@ -7,7 +7,7 @@
 process.env.DB_PATH = ':memory:';
 process.env.UPLOAD_DIR = require('os').tmpdir() + '/ecole-saas-tests';
 process.env.NO_SEED = '1';
-process.env.MODE = 'saas';
+delete process.env.MODE; // le mode multi-écoles (saas) doit être actif par défaut
 const http = require('http');
 const assert = require('assert');
 const db = require('../src/db');
@@ -36,10 +36,42 @@ const S2 = () => db.prepare("SELECT id FROM schools WHERE slug='ecole-el-manar'"
   await new Promise(r => srv.listen(0, r));
   const SUPER = await login('super@ecole.tn', 'Super2026!');
   const A = await login('admin@ecole.tn'), CA = await login('compta@ecole.tn'), TA = await login('prof.amel@ecole.tn'), PA = await login('parent1@mail.tn'), EA = await login('eleve1@ecole.tn');
-  const B = await login('admin@el-manar.tn'), PB = await login('parent1@el-manar.tn');
+  const B = await login('admin@el-manar.tn'), TB = await login('prof.sami@el-manar.tn'), PB = await login('parent1@el-manar.tn');
   const sA = S1(), sB = S2();
 
-  console.log('\n# 1. Authentification, sessions et abonnements');
+  console.log('\n# 1. Authentification, sessions, mode par défaut et abonnements');
+  await t('mode multi-écoles (saas) actif par défaut sans variable MODE', async () => {
+    const r = await call('GET', '/api/public/info');
+    assert.equal(r.status, 200);
+    assert.equal(r.json.mode, 'saas');
+    assert.equal((await call('GET', '/api/ecoles', null, SUPER)).status, 200);
+  });
+  await t('toutes les tables métier portent school_id et un index préfixé par school_id', async () => {
+    for (const tbl of tenant.TABLES_ECOLE) {
+      const cols = db.prepare(`PRAGMA table_info(${tbl})`).all().map(c => c.name);
+      assert.ok(cols.includes('school_id'), `colonne school_id manquante sur ${tbl}`);
+      const idxs = db.prepare(`PRAGMA index_list(${tbl})`).all();
+      const hasIdx = idxs.some(ix => {
+        const ic = db.prepare(`PRAGMA index_info(${ix.name})`).all();
+        return ic.length > 0 && ic[0].name === 'school_id';
+      });
+      assert.ok(hasIdx, `index school_id manquant sur ${tbl}`);
+    }
+  });
+  await t('contrainte BDD : seul super_admin est sans école, tout autre compte a un school_id', async () => {
+    assert.throws(() => db.prepare("INSERT INTO users (school_id,email,password_hash,nom,prenom,role) VALUES (NULL,'orphelin@test.tn','scrypt$a$b','X','Y','admin')").run());
+    assert.throws(() => db.prepare("INSERT INTO users (school_id,email,password_hash,nom,prenom,role) VALUES (?,'superlie@test.tn','scrypt$a$b','X','Y','super_admin')").run(sA));
+  });
+  await t('paramètre client ?school_id= ou body.school_id ignoré (l\'école vient de la session)', async () => {
+    const r = await call('GET', `/api/eleves?school_id=${sB}`, null, A);
+    assert.equal(r.status, 200);
+    assert.ok(r.json.length > 0 && r.json.every(e => e.school_id === sA));
+    const cA = db.prepare('SELECT id FROM classes WHERE school_id=? LIMIT 1').get(sA).id;
+    const cr = await call('POST', '/api/eleves', { school_id: sB, nom: 'Forcé', prenom: 'Test', matricule: 'FORCE1', classe_id: cA }, A);
+    assert.equal(cr.status, 201);
+    assert.equal(cr.json.school_id, sA);
+    db.prepare("DELETE FROM eleves WHERE matricule='FORCE1'").run();
+  });
   await t('l\'école de la session est renvoyée au client (jamais choisie par lui)', async () => {
     const r = await call('POST', '/api/auth/login', { email: 'admin@ecole.tn', password: 'Ecole2026!' });
     assert.equal(r.json.user.school_id, sA); assert.equal(r.json.ecole.id, sA); assert.equal(r.json.ecole.slug, 'ecole-aboukacem');
@@ -102,13 +134,43 @@ const S2 = () => db.prepare("SELECT id FROM schools WHERE slug='ecole-el-manar'"
     await call('PUT', `/api/ecoles/${nouvelle.id}`, { status: 'active' }, SUPER);
     assert.ok(await login('direction@ecole-test.tn', nouvelle.mot_de_passe_temporaire));
   });
-  await t('le super-admin « ouvre » une école : contexte stocké côté serveur', async () => {
+  await t('le super-admin « ouvre » une école : contexte stocké côté serveur, lecture PDF, audit et annonces', async () => {
     assert.equal((await call('GET', '/api/eleves', null, SUPER)).status, 400);           // aucune école ouverte
     await call('POST', `/api/ecoles/${sB}/contexte`, {}, SUPER);
+    const me = await call('GET', '/api/auth/me', null, SUPER);
+    assert.equal(me.json.peut_basculer, true);
+    assert.equal(me.json.ecole.id, sB);
     const r = await call('GET', '/api/eleves', null, SUPER);
     assert.equal(r.status, 200); assert.ok(r.json.every(e => e.matricule.startsWith('B')));  // uniquement l'école B
+    const elB = r.json[0].id;
+    assert.equal((await call('GET', `/api/eleves/${elB}/moyennes?trimestre=1`, null, SUPER)).status, 200);
+    assert.equal((await call('GET', `/api/eleves/${elB}/bulletin.pdf?trimestre=1`, null, SUPER)).status, 200);
+    assert.equal((await call('GET', `/api/eleves/${elB}/finance`, null, SUPER)).status, 200);
+    const payB = db.prepare('SELECT id FROM paiements WHERE school_id=? LIMIT 1').get(sB).id;
+    assert.equal((await call('GET', `/api/paiements/${payB}/recu.pdf`, null, SUPER)).status, 200);
+    const sRes = await call('POST', '/api/salles', { nom: 'Salle Super B', capacite: 20 }, SUPER);
+    assert.equal(sRes.status, 201);
+    const aud = db.prepare("SELECT school_id FROM audit_log WHERE entite='salles' AND entite_id=? ORDER BY id DESC LIMIT 1").get(sRes.json.id);
+    assert.equal(aud.school_id, sB);
+    db.prepare('DELETE FROM salles WHERE id=?').run(sRes.json.id);
+    const ann = await call('POST', '/api/annonces', { objet: 'Info Éditeur B', corps: 'Visible uniquement chez B', audience: 'parents' }, SUPER);
+    assert.equal(ann.status, 201);
+    assert.ok((await call('GET', '/api/annonces', null, PB)).json.some(x => x.objet === 'Info Éditeur B'));
+    assert.ok((await call('GET', '/api/messages?boite=reception', null, PB)).json.some(x => x.objet === 'Info Éditeur B'));
+    assert.ok(!(await call('GET', '/api/annonces', null, PA)).json.some(x => x.objet === 'Info Éditeur B'));
     await call('POST', '/api/ecoles/contexte/quitter', {}, SUPER);
     assert.equal((await call('GET', '/api/eleves', null, SUPER)).status, 400);
+  });
+  await t('archiver une école révoque les sessions de l\'école sans déconnecter le super-admin', async () => {
+    const tmp = await call('POST', '/api/ecoles', { name: 'École Éphémère', slug: 'ecole-ephemere', plan: 'basic', admin_email: 'dir@ephemere.tn' }, SUPER);
+    assert.equal(tmp.status, 201);
+    const tokTmp = await login('dir@ephemere.tn', tmp.json.mot_de_passe_temporaire);
+    await call('POST', `/api/ecoles/${tmp.json.id}/contexte`, {}, SUPER);
+    assert.equal((await call('DELETE', `/api/ecoles/${tmp.json.id}`, null, SUPER)).status, 200);
+    assert.equal((await call('GET', '/api/auth/me', null, tokTmp)).status, 401);
+    const meSup = await call('GET', '/api/auth/me', null, SUPER);
+    assert.equal(meSup.status, 200);
+    assert.equal(meSup.json.ecole, null);
   });
   await t('un directeur d\'école ne peut pas gérer les écoles (RBAC)', async () => {
     assert.equal((await call('GET', '/api/ecoles', null, A)).status, 403);
@@ -175,10 +237,11 @@ const S2 = () => db.prepare("SELECT id FROM schools WHERE slug='ecole-el-manar'"
     assert.equal((await call('PUT', `/api/users/${B_IDS.user}`, { nom: 'Pirate' }, A)).status, 404);
     assert.equal((await call('DELETE', `/api/users/${B_IDS.user}`, null, A)).status, 404);
   });
-  await t('A ne peut pas valider/refuser une pré-inscription de B', async () => {
+  await t('A ne peut pas valider/refuser/supprimer une pré-inscription de B', async () => {
     const preB = db.prepare("INSERT INTO pre_inscriptions (school_id,eleve_nom,eleve_prenom,parent_nom,parent_email,consentement,annee_scolaire) VALUES (?,?,?,?,?,1,'2026-2027')").run(sB, 'X', 'Y', 'Z', 'z@z.tn').lastInsertRowid;
     assert.equal((await call('POST', `/api/pre_inscriptions/${preB}/valider`, {}, A)).status, 404);
     assert.equal((await call('POST', `/api/pre_inscriptions/${preB}/refuser`, {}, A)).status, 404);
+    assert.equal((await call('DELETE', `/api/pre_inscriptions/${preB}`, null, A)).status, 404);
   });
   await t('les listes de A ne contiennent AUCUNE ligne de B', async () => {
     for (const ep of ['/api/eleves', '/api/classes', '/api/matieres', '/api/enseignants', '/api/creneaux', '/api/evaluations', '/api/notes', '/api/absences', '/api/devoirs', '/api/paiements', '/api/impayes', '/api/grille_tarifaire', '/api/pre_inscriptions', '/api/users', '/api/audit']) {
@@ -197,6 +260,85 @@ const S2 = () => db.prepare("SELECT id FROM schools WHERE slug='ecole-el-manar'"
     assert.ok((await call('GET', '/api/mes-enfants', null, PA)).json.every(e => e.matricule.startsWith('E')));
     const enfantA = db.prepare("SELECT id FROM eleves WHERE school_id=?").get(sA).id;
     assert.equal((await call('GET', `/api/eleves/${enfantA}/moyennes`, null, PB)).status, 404);
+    assert.equal((await call('GET', `/api/eleves/${B_IDS.eleve}/moyennes`, null, PA)).status, 404);
+  });
+  await t('sens inverse B → A : B ne peut lire AUCUN objet de A (404)', async () => {
+    const A_IDS = {
+      eleves: db.prepare('SELECT id FROM eleves WHERE school_id=? LIMIT 1').get(sA).id,
+      classes: db.prepare('SELECT id FROM classes WHERE school_id=? LIMIT 1').get(sA).id,
+      matieres: db.prepare('SELECT id FROM matieres WHERE school_id=? LIMIT 1').get(sA).id,
+      enseignants: db.prepare('SELECT id FROM enseignants WHERE school_id=? LIMIT 1').get(sA).id,
+      salles: db.prepare('SELECT id FROM salles WHERE school_id=? LIMIT 1').get(sA).id,
+      affectations: db.prepare('SELECT id FROM affectations WHERE school_id=? LIMIT 1').get(sA).id,
+      creneaux: db.prepare('SELECT id FROM creneaux WHERE school_id=? LIMIT 1').get(sA).id,
+      evaluations: db.prepare('SELECT id FROM evaluations WHERE school_id=? LIMIT 1').get(sA).id,
+      notes: db.prepare('SELECT id FROM notes WHERE school_id=? LIMIT 1').get(sA).id,
+      grille_tarifaire: db.prepare('SELECT id FROM grille_tarifaire WHERE school_id=? LIMIT 1').get(sA).id,
+      absences: db.prepare('SELECT id FROM absences WHERE school_id=? LIMIT 1').get(sA).id,
+      devoirs: db.prepare('SELECT id FROM devoirs WHERE school_id=? LIMIT 1').get(sA).id
+    };
+    for (const [ent, id] of Object.entries(A_IDS)) {
+      const r = await call('GET', `/api/${ent}/${id}`, null, B);
+      assert.equal(r.status, 404, `B a lu ${ent}/${id} → ${r.status}`);
+    }
+    const payA = db.prepare('SELECT id FROM paiements WHERE school_id=? LIMIT 1').get(sA).id;
+    const usrA = db.prepare('SELECT id FROM users WHERE school_id=? LIMIT 1').get(sA).id;
+    const preA = db.prepare('SELECT id FROM pre_inscriptions WHERE school_id=? LIMIT 1').get(sA).id;
+    const msgA = db.prepare('SELECT id FROM messages WHERE school_id=? LIMIT 1').get(sA).id;
+    assert.equal((await call('GET', `/api/eleves/${A_IDS.eleves}/moyennes?trimestre=1`, null, B)).status, 404);
+    assert.equal((await call('GET', `/api/eleves/${A_IDS.eleves}/bulletin.pdf?trimestre=1`, null, B)).status, 404);
+    assert.equal((await call('GET', `/api/eleves/${A_IDS.eleves}/finance`, null, B)).status, 404);
+    assert.equal((await call('GET', `/api/paiements/${payA}/recu.pdf`, null, B)).status, 404);
+    assert.equal((await call('PUT', `/api/paiements/${payA}`, { montant: 1 }, B)).status, 404);
+    assert.equal((await call('DELETE', `/api/paiements/${payA}`, null, B)).status, 404);
+    assert.equal((await call('PUT', `/api/users/${usrA}`, { nom: 'Pirate' }, B)).status, 404);
+    assert.equal((await call('DELETE', `/api/users/${usrA}`, null, B)).status, 404);
+    assert.equal((await call('POST', `/api/pre_inscriptions/${preA}/valider`, {}, B)).status, 404);
+    assert.equal((await call('POST', `/api/pre_inscriptions/${preA}/refuser`, {}, B)).status, 404);
+    assert.equal((await call('DELETE', `/api/pre_inscriptions/${preA}`, null, B)).status, 404);
+    assert.equal((await call('GET', `/api/messages/${msgA}`, null, B)).status, 404);
+    assert.equal((await call('GET', `/api/messages/${msgA}/fil`, null, B)).status, 404);
+    assert.equal((await call('DELETE', `/api/messages/${msgA}`, null, B)).status, 404);
+  });
+  await t('sens inverse B → A : les listes, stats et exports CSV de B ne contiennent AUCUNE ligne de A', async () => {
+    for (const ep of ['/api/eleves', '/api/classes', '/api/matieres', '/api/enseignants', '/api/salles', '/api/affectations', '/api/creneaux', '/api/evaluations', '/api/notes', '/api/absences', '/api/devoirs', '/api/paiements', '/api/impayes', '/api/grille_tarifaire', '/api/pre_inscriptions', '/api/users', '/api/audit', '/api/annonces', '/api/dashboard']) {
+      const r = await call('GET', ep, null, B);
+      assert.equal(r.status, 200, ep + ' → ' + r.status);
+      const txt = JSON.stringify(r.json);
+      assert.ok(!/Aboul Kacem|E2026|Ben Ali|prof\.amel@ecole\.tn|parent1@mail\.tn|Gharsallah/.test(txt), 'fuite A→B dans ' + ep);
+    }
+    const csvElA = (await call('GET', '/api/eleves-export.csv', null, A)).raw.toString('utf8');
+    const csvElB = (await call('GET', '/api/eleves-export.csv', null, B)).raw.toString('utf8');
+    assert.ok(csvElA.includes('E2026001') && !csvElA.includes('B2026'));
+    assert.ok(csvElB.includes('B2026001') && !csvElB.includes('E2026'));
+    const csvPayA = (await call('GET', '/api/export/paiements.csv', null, A)).raw.toString('utf8');
+    const csvPayB = (await call('GET', '/api/export/paiements.csv', null, B)).raw.toString('utf8');
+    assert.ok(csvPayA.includes('E2026') && !csvPayA.includes('B2026'));
+    assert.ok(csvPayB.includes('B2026') && !csvPayB.includes('E2026'));
+  });
+  await t('enseignant de A et enseignant de B ne voient que leurs propres classes et élèves', async () => {
+    const cNonAffA = (await call('POST', '/api/classes', { niveau: 'CM2', section: 'X', capacite_max: 10 }, A)).json.id;
+    const elNonAffA = (await call('POST', '/api/eleves', { nom: 'HorsProf', prenom: 'A', matricule: 'HPA1', classe_id: cNonAffA }, A)).json.id;
+    assert.ok(!(await call('GET', '/api/classes', null, TA)).json.some(c => c.id === cNonAffA));
+    assert.equal((await call('GET', `/api/classes/${cNonAffA}`, null, TA)).status, 403);
+    assert.ok(!(await call('GET', '/api/eleves', null, TA)).json.some(e => e.id === elNonAffA));
+    assert.equal((await call('GET', `/api/eleves/${elNonAffA}`, null, TA)).status, 403);
+    const cNonAffB = (await call('POST', '/api/classes', { niveau: 'CM2', section: 'X', capacite_max: 10 }, B)).json.id;
+    assert.ok(!(await call('GET', '/api/classes', null, TB)).json.some(c => c.id === cNonAffB));
+    assert.equal((await call('GET', `/api/classes/${cNonAffB}`, null, TB)).status, 403);
+    assert.ok((await call('GET', '/api/eleves', null, TB)).json.every(e => e.school_id === sB));
+    db.prepare('DELETE FROM eleves WHERE id=?').run(elNonAffA);
+    db.prepare('DELETE FROM classes WHERE id IN (?,?)').run(cNonAffA, cNonAffB);
+  });
+  await t('relance des impayés (tâche de fond) : envoie uniquement aux parents de la bonne école (A et B)', async () => {
+    const nBAvant = db.prepare('SELECT COUNT(*) n FROM notifications WHERE school_id=?').get(sB).n;
+    const relA = await call('POST', '/api/impayes/relancer', {}, A);
+    assert.equal(relA.status, 200); assert.ok(relA.json.relances > 0);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM notifications WHERE school_id=?').get(sB).n, nBAvant);
+    const nAAvant = db.prepare('SELECT COUNT(*) n FROM notifications WHERE school_id=?').get(sA).n;
+    const relB = await call('POST', '/api/impayes/relancer', {}, B);
+    assert.equal(relB.status, 200); assert.ok(relB.json.relances > 0);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM notifications WHERE school_id=?').get(sA).n, nAAvant);
   });
 
   console.log('\n# 5. ISOLATION A ↔ B — écriture (impossible de créer/modifier chez l\'autre)');
@@ -244,6 +386,36 @@ const S2 = () => db.prepare("SELECT id FROM schools WHERE slug='ecole-el-manar'"
     assert.equal((await call('GET', `/api/messages/${msgB}/fil`, null, A)).status, 404);
     assert.equal((await call('DELETE', `/api/messages/${msgB}`, null, A)).status, 404);
   });
+  await t('clés étrangères inter-écoles refusées sur toutes les entités (A → B et B → A)', async () => {
+    const cA = db.prepare('SELECT id FROM classes WHERE school_id=? LIMIT 1').get(sA).id;
+    const mA = db.prepare('SELECT id FROM matieres WHERE school_id=? LIMIT 1').get(sA).id;
+    const enA = db.prepare('SELECT id FROM enseignants WHERE school_id=? LIMIT 1').get(sA).id;
+    const elA = db.prepare('SELECT id FROM eleves WHERE school_id=? LIMIT 1').get(sA).id;
+    const uA = db.prepare('SELECT id FROM users WHERE school_id=? LIMIT 1').get(sA).id;
+    const devA = db.prepare('SELECT id FROM devoirs WHERE school_id=? LIMIT 1').get(sA).id;
+    const pA = db.prepare("SELECT id FROM users WHERE email='parent1@mail.tn'").get().id;
+    // A tente de référencer des IDs de B
+    assert.equal((await call('POST', '/api/enseignants', { nom: 'X', prenom: 'Y', user_id: B_IDS.user }, A)).status, 400);
+    assert.equal((await call('POST', '/api/classes', { niveau: 'CP', section: 'K', enseignant_titulaire_id: B_IDS.enseignant }, A)).status, 400);
+    assert.equal((await call('POST', '/api/affectations', { enseignant_id: B_IDS.enseignant, matiere_id: mA, classe_id: cA }, A)).status, 400);
+    assert.equal((await call('POST', '/api/affectations', { enseignant_id: enA, matiere_id: B_IDS.matiere, classe_id: cA }, A)).status, 400);
+    assert.equal((await call('POST', '/api/affectations', { enseignant_id: enA, matiere_id: mA, classe_id: B_IDS.classe }, A)).status, 400);
+    assert.equal((await call('POST', '/api/eleves', { nom: 'X', prenom: 'Y', user_id: B_IDS.user }, A)).status, 400);
+    assert.equal((await call('POST', '/api/evaluations', { titre: 'Hack', trimestre: 1, classe_id: B_IDS.classe, matiere_id: mA }, A)).status, 400);
+    assert.equal((await call('POST', '/api/evaluations', { titre: 'Hack', trimestre: 1, classe_id: cA, matiere_id: B_IDS.matiere }, A)).status, 400);
+    assert.equal((await call('POST', '/api/creneaux', { classe_id: B_IDS.classe, matiere_id: mA, enseignant_id: enA, jour: 6, heure_debut: '14:00', heure_fin: '15:00' }, A)).status, 400);
+    assert.equal((await call('POST', '/api/creneaux', { classe_id: cA, matiere_id: mA, enseignant_id: enA, salle_id: B_IDS.salle, jour: 6, heure_debut: '14:00', heure_fin: '15:00' }, A)).status, 400);
+    assert.equal((await call('POST', '/api/absences', { eleve_id: B_IDS.eleve, date: '2026-11-10' }, A)).status, 400);
+    assert.equal((await call('PUT', `/api/devoirs/${devA}`, { classe_id: B_IDS.classe }, A)).status, 400);
+    assert.equal((await call('POST', '/api/messages', { objet: 'X', corps: 'Y', destinataires: [pA], eleve_id: B_IDS.eleve }, A)).status, 400);
+    // B tente de référencer des IDs de A
+    assert.equal((await call('POST', '/api/eleves', { nom: 'X', prenom: 'Y', classe_id: cA }, B)).status, 400);
+    assert.equal((await call('POST', '/api/eleves', { nom: 'X', prenom: 'Y', parent_user_id: uA }, B)).status, 400);
+    assert.equal((await call('POST', '/api/absences', { eleve_id: elA, date: '2026-11-10' }, B)).status, 400);
+    assert.equal((await call('POST', '/api/paiements', { eleve_id: elA, montant: 10, mode: 'especes' }, B)).status, 400);
+    assert.equal((await call('POST', '/api/messages', { objet: 'X', corps: 'Y', destinataires: [uA] }, B)).status, 403);
+    assert.equal((await call('POST', '/api/affectations', { enseignant_id: enA, matiere_id: B_IDS.matiere, classe_id: B_IDS.classe }, B)).status, 400);
+  });
   await t('les identifiants de messages ne sont pas réutilisables entre écoles', async () => {
     const r = await call('POST', '/api/messages', { objet: 'Chez A', corps: 'Contenu A', destinataires: [db.prepare("SELECT id FROM users WHERE email='parent1@mail.tn'").get().id] }, A);
     const msgA = r.json.id;
@@ -252,11 +424,15 @@ const S2 = () => db.prepare("SELECT id FROM schools WHERE slug='ecole-el-manar'"
   });
 
   console.log('\n# 6. Fichiers, unicité et numérotation (par école)');
-  await t('un fichier téléversé dans A n\'est pas accessible depuis B', async () => {
+  await t('un fichier téléversé dans A n\'est pas accessible depuis B, et réciproquement (jokers bloqués)', async () => {
     const up = await call('POST', '/api/upload', { nom: 'secret.pdf', data: Buffer.from('%PDF-1.4 confidentiel').toString('base64') }, A);
     assert.equal(up.status, 201);
     assert.equal((await call('GET', `/api/fichiers/${up.json.fichier}`, null, B)).status, 404);   // pas dans le dossier de B
     assert.ok(require('fs').existsSync(require('path').join(process.env.UPLOAD_DIR, 'ecole-' + sA, up.json.fichier)));
+    const upB = await call('POST', '/api/upload', { nom: 'secretB.pdf', data: Buffer.from('%PDF-1.4 B').toString('base64') }, B);
+    assert.equal(upB.status, 201);
+    assert.equal((await call('GET', `/api/fichiers/${upB.json.fichier}`, null, A)).status, 404);
+    assert.equal((await call('GET', '/api/fichiers/%25.pdf', null, A)).status, 404);
   });
   await t('matricule identique autorisé dans deux écoles différentes', async () => {
     const cA = db.prepare('SELECT id FROM classes WHERE school_id=? LIMIT 1').get(sA).id;
@@ -346,7 +522,8 @@ const S2 = () => db.prepare("SELECT id FROM schools WHERE slug='ecole-el-manar'"
     assert.equal((await call('POST', `/api/depots/${dep.id}/noter`, { note: 17, publier: true }, TA)).status, 200);
     assert.equal((await call('GET', '/api/mes-devoirs', null, EA)).json.find(d => d.devoir_id === dev.id).depot.note, 17);
   });
-  await t('pré-inscription publique : école résolue par slug, consentement obligatoire', async () => {
+  await t('pré-inscription publique : école résolue par slug, slug inconnu → 404, consentement obligatoire', async () => {
+    assert.equal((await call('POST', '/api/public/pre-inscription', { ecole: 'ecole-qui-nexiste-pas', eleve_nom: 'A', eleve_prenom: 'B', parent_nom: 'C', parent_email: 'a@b.tn', consentement: true })).status, 404);
     assert.equal((await call('POST', '/api/public/pre-inscription', { eleve_nom: 'A', eleve_prenom: 'B', parent_nom: 'C', parent_email: 'a@b.tn' })).status, 400);
     const r = await call('POST', '/api/public/pre-inscription', { ecole: 'ecole-el-manar', eleve_nom: 'Nouveau', eleve_prenom: 'Eleve', parent_nom: 'Papa Nouveau', parent_email: 'nouveau@mail.tn', niveau_souhaite: 'CP', consentement: true });
     assert.equal(r.status, 201);
@@ -366,11 +543,15 @@ const S2 = () => db.prepare("SELECT id FROM schools WHERE slug='ecole-el-manar'"
     assert.equal(db.prepare("SELECT annee_courante FROM schools WHERE id=?").get(sB).annee_courante, '2026-2027');  // B non affectée
     assert.ok(db.prepare("SELECT COUNT(*) n FROM classes WHERE school_id=? AND annee_scolaire='2027-2028'").get(sA).n > 0);
   });
-  await t('import/export CSV cloisonnés', async () => {
+  await t('import/export CSV cloisonnés et soumis au quota de la formule', async () => {
     const csv = 'matricule;nom;prenom\nIMP9;Élève;Importé\n';
     assert.equal((await call('POST', '/api/eleves-import', { csv }, A)).json.cree, 1);
     assert.ok(db.prepare("SELECT 1 FROM eleves WHERE school_id=? AND matricule='IMP9'").get(sA));
     assert.ok(!db.prepare("SELECT 1 FROM eleves WHERE school_id=? AND matricule='IMP9'").get(sB));
+    const lines = ['matricule;nom;prenom'];
+    for (let i = 0; i < 160; i++) lines.push(`BIG${i};Nom;Prenom`);
+    assert.equal((await call('POST', '/api/eleves-import', { csv: lines.join('\n') }, B)).status, 402);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM eleves WHERE school_id=? AND matricule LIKE 'BIG%'").get(sB).n, 0);
   });
 
   srv.close();

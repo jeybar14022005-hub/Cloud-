@@ -13,7 +13,7 @@ services:
       - key: NODE_VERSION
         value: "22"
       - key: MODE
-        value: mono
+        value: saas
       # Persistent storage (requires a paid Render plan with a disk mounted at /var/data):
       # - key: DB_PATH
       #   value: /var/data/ecole-saas.db

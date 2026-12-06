@@ -11,7 +11,7 @@ if (!NO_SEED && db.prepare('SELECT COUNT(*) n FROM schools').get().n === 0) {
 }
 
 const srv = app.listen(PORT, '0.0.0.0', () => {
-  const mode = process.env.MODE === 'saas' ? 'saas' : 'mono';
+  const mode = process.env.MODE === 'mono' ? 'mono' : 'saas';
   console.log(`Application école primaire démarrée sur 0.0.0.0:${PORT} (mode ${mode})`);
 });
 

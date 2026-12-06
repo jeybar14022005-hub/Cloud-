@@ -17,8 +17,9 @@ const UPLOAD_DIR = process.env.UPLOAD_DIR
   || (process.env.VERCEL ? '/tmp/ecole-uploads' : path.join(__dirname, '..', 'uploads'));
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-// Mode mono-école (défaut, conforme au cahier des charges) : l'espace éditeur SaaS est désactivé.
-const MONO = process.env.MODE !== 'saas';
+// Mode multi-écoles / SaaS par défaut (conforme au guide « Isolation entre écoles »).
+// Définir MODE=mono pour désactiver l'espace éditeur SaaS.
+const MONO = process.env.MODE === 'mono';
 
 // ------------------------------------------------------------------ sécurité de base
 app.use((req, res, next) => {
@@ -77,8 +78,9 @@ function auth(req, res, next) {
 // même lorsqu'il a ouvert une école pour intervenir en tant qu'administrateur).
 const roles = (...r) => (req, res, next) => (r.includes(req.role) || r.includes(req.user.role)) ? next() : bad(res, 'Accès refusé pour ce rôle', 403);
 const ecoleRequise = (req, res, next) => req.school_id ? next() : bad(res, 'Aucune école sélectionnée', 400);
+const auditCtx = req => ({ ...req.user, school_id: req.school_id ?? req.user.school_id });
 const pub = u => ({ id: u.id, email: u.email, nom: u.nom, prenom: u.prenom, role: u.role, telephone: u.telephone, must_change_password: !!u.must_change_password, consentement_rgpd: !!u.consentement_rgpd, school_id: u.school_id });
-const ecolePub = e => e && ({ id: e.id, slug: e.slug, nom: e.name, status: e.status, plan: e.plan, abonnement_fin: e.subscription_end, annee: e.annee_courante, adresse: e.adresse, telephone: e.telephone, url_publique: e.url_publique });
+const ecolePub = e => e && ({ id: e.id, slug: e.slug, nom: e.name, status: e.status, plan: e.plan, abonnement_fin: e.subscription_end, annee: e.annee_courante, adresse: e.adresse, telephone: e.telephone, url_publique: e.url_publique, contact_email: e.contact_email });
 
 app.post('/api/auth/login', limiteLogin, wrap((req, res) => {
   const { email, password } = req.body || {};
@@ -102,7 +104,7 @@ app.post('/api/auth/login', limiteLogin, wrap((req, res) => {
   res.json({ token, user: pub(u), ecole: ecoleInfo });
 }));
 app.post('/api/auth/logout', auth, wrap((req, res) => { db.prepare('DELETE FROM sessions WHERE token=?').run(req.token); res.json({ ok: true }); }));
-app.get('/api/auth/me', auth, wrap((req, res) => res.json({ ...pub(req.user), ecole: ecolePub(req.school), peut_basculer: req.role === 'super_admin' })));
+app.get('/api/auth/me', auth, wrap((req, res) => res.json({ ...pub(req.user), ecole: ecolePub(req.school), peut_basculer: req.user.role === 'super_admin' })));
 app.post('/api/auth/password', auth, wrap((req, res) => {
   const { ancien, nouveau } = req.body || {};
   if (!nouveau || nouveau.length < 8) return bad(res, 'Le mot de passe doit contenir au moins 8 caractères');
@@ -128,7 +130,9 @@ app.get('/api/public/info', wrap((req, res) => {
 }));
 app.post('/api/public/pre-inscription', wrap((req, res) => {
   const b = req.body || {};
-  const e = ecoleParSlug(b.ecole) || db.prepare("SELECT * FROM schools WHERE status IN ('active','trial') AND deleted_at IS NULL ORDER BY id LIMIT 1").get();
+  const e = b.ecole
+    ? ecoleParSlug(b.ecole)
+    : db.prepare("SELECT * FROM schools WHERE status IN ('active','trial') AND deleted_at IS NULL ORDER BY id LIMIT 1").get();
   if (!e) return bad(res, 'École introuvable', 404);
   const etat = U.etatAbonnement(e); if (!etat.ok) return bad(res, etat.motif, 403);
   for (const f of ['eleve_nom', 'eleve_prenom', 'parent_nom', 'parent_email']) if (!b[f] || !String(b[f]).trim()) return bad(res, `Champ obligatoire : ${f}`);
@@ -169,6 +173,7 @@ app.post('/api/ecoles', auth, roles('super_admin'), wrap((req, res) => {
   const slug = String(b.slug).toLowerCase().replace(/[^a-z0-9-]/g, '-');
   if (!/^[a-z0-9][a-z0-9-]{2,40}$/.test(slug)) return bad(res, 'Identifiant invalide (3 à 40 caractères : a-z, 0-9, -)');
   if (db.prepare('SELECT 1 FROM schools WHERE slug=?').get(slug)) return bad(res, 'Cet identifiant est déjà utilisé', 409);
+  if (b.admin_email && !/^\S+@\S+\.\S+$/.test(String(b.admin_email))) return bad(res, 'Email administrateur invalide');
   if (b.admin_email && db.prepare('SELECT 1 FROM users WHERE lower(email)=lower(?)').get(b.admin_email)) return bad(res, 'Cet email est déjà utilisé par un compte existant', 409);
   const plan = b.plan || 'basic';
   if (!db.prepare('SELECT 1 FROM plans WHERE code=?').get(plan)) return bad(res, 'Formule inconnue');
@@ -204,7 +209,8 @@ app.put('/api/ecoles/:id', auth, roles('super_admin'), wrap((req, res) => {
 app.delete('/api/ecoles/:id', auth, roles('super_admin'), wrap((req, res) => {
   const e = db.prepare('SELECT * FROM schools WHERE id=? AND deleted_at IS NULL').get(req.params.id); if (!e) return bad(res, 'Introuvable', 404);
   db.prepare("UPDATE schools SET deleted_at=datetime('now'), status='archived' WHERE id=?").run(e.id);
-  db.prepare('DELETE FROM sessions WHERE school_context=?').run(e.id);
+  db.prepare("UPDATE sessions SET school_context=NULL WHERE school_context=? AND user_id IN (SELECT id FROM users WHERE role='super_admin')").run(e.id);
+  db.prepare('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE school_id=?)').run(e.id);
   U.audit(req.user, 'archivage_ecole', 'schools', e.id, { status: e.status }, null); res.json({ ok: true });
 }));
 // Le super-admin « ouvre » une école : le choix est stocké côté serveur, dans sa session.
@@ -222,7 +228,7 @@ app.get('/api/ecoles/stats', auth, roles('super_admin'), wrap((req, res) => {
   res.json({ ecoles: g, actives: db.prepare("SELECT COUNT(*) n FROM schools WHERE status='active' AND deleted_at IS NULL").get().n,
     essai: db.prepare("SELECT COUNT(*) n FROM schools WHERE status='trial' AND deleted_at IS NULL").get().n,
     suspendues: db.prepare("SELECT COUNT(*) n FROM schools WHERE status='suspended' AND deleted_at IS NULL").get().n,
-    eleves: db.prepare('SELECT COUNT(*) n FROM eleves WHERE deleted_at IS NULL').get().n,
+    eleves: db.prepare('SELECT COUNT(*) n FROM eleves e JOIN schools s ON s.id=e.school_id AND s.deleted_at IS NULL WHERE e.deleted_at IS NULL').get().n,
     mrr: db.prepare("SELECT COALESCE(SUM(p.prix_mensuel),0) s FROM schools s JOIN plans p ON p.code=s.plan WHERE s.status='active' AND s.deleted_at IS NULL").get().s });
 }));
 
@@ -241,11 +247,15 @@ function genPwd() { return crypto.randomBytes(6).toString('base64').replace(/[^a
 
 // ------------------------------------------------------------------ CRUD générique (toujours borné à l'école)
 const nbRef = (req, sql, ...a) => req.t.get(sql, req.school_id, ...a).n;
+const fkOk = (req, table, id) => !!req.t.get(`SELECT 1 x FROM ${table} WHERE school_id=? AND id=? AND deleted_at IS NULL`, req.school_id, id);
 const ENT = {
   enseignants: {
     champs: ['nom', 'prenom', 'email', 'telephone', 'specialite', 'user_id'], requis: ['nom', 'prenom'], ecrire: ['admin'], lire: ['admin', 'enseignant', 'comptable'],
     refs: (req, id) => nbRef(req, 'SELECT COUNT(*) n FROM affectations WHERE school_id=? AND enseignant_id=? AND deleted_at IS NULL', id) + nbRef(req, 'SELECT COUNT(*) n FROM classes WHERE school_id=? AND enseignant_titulaire_id=? AND deleted_at IS NULL', id) + nbRef(req, 'SELECT COUNT(*) n FROM creneaux WHERE school_id=? AND enseignant_id=? AND deleted_at IS NULL', id),
-    refMsg: 'Cet enseignant est affecté à des classes, matières ou créneaux : réaffectez-les d\'abord.'
+    refMsg: 'Cet enseignant est affecté à des classes, matières ou créneaux : réaffectez-les d\'abord.',
+    valider: (req, d) => {
+      if (d.user_id && !fkOk(req, 'users', d.user_id)) return 'Compte utilisateur hors de cette école';
+    }
   },
   salles: {
     champs: ['nom', 'capacite', 'disponible'], requis: ['nom'], ecrire: ['admin'], lire: ['admin', 'enseignant', 'comptable'],
@@ -256,6 +266,7 @@ const ENT = {
     refs: (req, id) => nbRef(req, 'SELECT COUNT(*) n FROM eleves WHERE school_id=? AND classe_id=? AND deleted_at IS NULL', id), refMsg: 'Cette classe contient encore des élèves : réaffectez-les avant suppression.',
     valider: (req, d, id) => {
       if (d.capacite_max !== undefined && !(+d.capacite_max > 0)) return 'La capacité maximale doit être positive';
+      if (d.enseignant_titulaire_id && !fkOk(req, 'enseignants', d.enseignant_titulaire_id)) return 'Enseignant introuvable dans cette école';
       if (id && d.capacite_max !== undefined) { const n = nbRef(req, 'SELECT COUNT(*) n FROM eleves WHERE school_id=? AND classe_id=? AND deleted_at IS NULL', id); if (+d.capacite_max < n) return `Capacité inférieure à l'effectif actuel (${n})`; }
     }
   },
@@ -265,7 +276,14 @@ const ENT = {
     refMsg: 'Cette matière est rattachée à des notes, devoirs ou affectations enseignant.',
     valider: d => (d.coefficient !== undefined && !(+d.coefficient > 0)) ? 'Le coefficient doit être positif' : null
   },
-  affectations: { champs: ['enseignant_id', 'matiere_id', 'classe_id'], requis: ['enseignant_id', 'matiere_id', 'classe_id'], ecrire: ['admin'], lire: ['admin', 'enseignant'], refs: () => 0 },
+  affectations: {
+    champs: ['enseignant_id', 'matiere_id', 'classe_id'], requis: ['enseignant_id', 'matiere_id', 'classe_id'], ecrire: ['admin'], lire: ['admin', 'enseignant'], refs: () => 0,
+    valider: (req, d) => {
+      if (!fkOk(req, 'enseignants', d.enseignant_id)) return 'Enseignant introuvable dans cette école';
+      if (!fkOk(req, 'matieres', d.matiere_id)) return 'Matière introuvable dans cette école';
+      if (!fkOk(req, 'classes', d.classe_id)) return 'Classe introuvable dans cette école';
+    }
+  },
   eleves: {
     champs: ['matricule', 'nom', 'prenom', 'date_naissance', 'sexe', 'adresse', 'photo_url', 'antecedents_medicaux', 'parent_user_id', 'user_id', 'tuteur_nom', 'tuteur_telephone', 'classe_id', 'annee_entree', 'statut'],
     requis: ['nom', 'prenom'], ecrire: ['admin', 'comptable'], lire: ['admin', 'enseignant', 'comptable'],
@@ -280,13 +298,16 @@ const ENT = {
         if (n >= c.capacite_max) return `Classe pleine (${n}/${c.capacite_max})`;
       }
       if (d.date_naissance && isNaN(Date.parse(d.date_naissance))) return 'Date de naissance invalide';
-      if (d.parent_user_id) { const p = req.t.get('SELECT id FROM users WHERE school_id=? AND id=?', req.school_id, d.parent_user_id); if (!p) return 'Compte parent hors de cette école'; }
+      if (d.parent_user_id && !fkOk(req, 'users', d.parent_user_id)) return 'Compte parent hors de cette école';
+      if (d.user_id && !fkOk(req, 'users', d.user_id)) return 'Compte élève hors de cette école';
     }
   },
   evaluations: {
     champs: ['titre', 'type', 'trimestre', 'classe_id', 'matiere_id', 'date', 'bareme'], requis: ['titre', 'trimestre', 'classe_id', 'matiere_id'], ecrire: ['admin', 'enseignant'], lire: ['admin', 'enseignant'],
     refs: (req, id) => nbRef(req, 'SELECT COUNT(*) n FROM notes WHERE school_id=? AND evaluation_id=? AND deleted_at IS NULL', id), refMsg: 'Cette évaluation contient des notes.', confirmable: true,
-    valider: d => {
+    valider: (req, d) => {
+      if (!fkOk(req, 'classes', d.classe_id)) return 'Classe introuvable dans cette école';
+      if (!fkOk(req, 'matieres', d.matiere_id)) return 'Matière introuvable dans cette école';
       if (d.bareme === undefined || d.bareme === null || d.bareme === '') { d.bareme = 20; return null; }
       if (!(+d.bareme > 0)) return 'Le barème doit être un nombre strictement positif';
     }
@@ -295,6 +316,10 @@ const ENT = {
     champs: ['classe_id', 'matiere_id', 'enseignant_id', 'salle_id', 'jour', 'heure_debut', 'heure_fin'], requis: ['classe_id', 'matiere_id', 'enseignant_id', 'jour', 'heure_debut', 'heure_fin'], ecrire: ['admin'], lire: ['admin', 'enseignant', 'comptable', 'parent', 'eleve'],
     refs: () => 0,
     valider: (req, d, id) => {
+      if (!fkOk(req, 'classes', d.classe_id)) return 'Classe introuvable dans cette école';
+      if (!fkOk(req, 'matieres', d.matiere_id)) return 'Matière introuvable dans cette école';
+      if (!fkOk(req, 'enseignants', d.enseignant_id)) return 'Enseignant introuvable dans cette école';
+      if (d.salle_id && !fkOk(req, 'salles', d.salle_id)) return 'Salle introuvable dans cette école';
       if (!/^\d{2}:\d{2}$/.test(d.heure_debut || '') || !/^\d{2}:\d{2}$/.test(d.heure_fin || '')) return 'Format horaire HH:MM requis';
       if (d.heure_debut >= d.heure_fin) return 'L\'heure de fin doit être après l\'heure de début';
       const where = 'school_id=? AND deleted_at IS NULL AND jour=? AND id<>? AND heure_debut<? AND heure_fin>?';
@@ -316,14 +341,23 @@ const ENT = {
       if (nbRef(req, 'SELECT COUNT(*) n FROM notes WHERE school_id=? AND evaluation_id=? AND eleve_id=? AND deleted_at IS NULL AND id<>?', d.evaluation_id, d.eleve_id, id || 0)) return 'Une note existe déjà pour cet élève et cette évaluation';
     }
   },
-  absences: { champs: ['eleve_id', 'date', 'motif', 'justifiee', 'justification'], requis: ['eleve_id', 'date'], ecrire: ['admin', 'enseignant'], lire: ['admin', 'enseignant'], refs: () => 0 },
+  absences: {
+    champs: ['eleve_id', 'date', 'motif', 'justifiee', 'justification'], requis: ['eleve_id', 'date'], ecrire: ['admin', 'enseignant'], lire: ['admin', 'enseignant'], refs: () => 0,
+    valider: (req, d) => {
+      if (!fkOk(req, 'eleves', d.eleve_id)) return 'Élève introuvable dans cette école';
+    }
+  },
   grille_tarifaire: {
     champs: ['libelle', 'type', 'montant', 'niveau', 'echeance'], requis: ['libelle', 'montant'], ecrire: ['admin', 'comptable'], lire: ['admin', 'comptable'], refs: () => 0,
     valider: d => (d.montant !== undefined && !(+d.montant >= 0)) ? 'Montant invalide' : null
   },
   devoirs: {
     champs: ['titre', 'description', 'matiere_id', 'classe_id', 'date_remise', 'bareme', 'piece_jointe', 'piece_jointe_nom'], requis: ['titre', 'matiere_id', 'classe_id', 'date_remise'], ecrire: ['admin', 'enseignant'], lire: ['admin', 'enseignant', 'parent', 'eleve'],
-    refs: (req, id) => nbRef(req, 'SELECT COUNT(*) n FROM depots WHERE school_id=? AND devoir_id=? AND deleted_at IS NULL', id), refMsg: 'Des élèves ont déjà déposé un travail : confirmation explicite requise.', confirmable: true
+    refs: (req, id) => nbRef(req, 'SELECT COUNT(*) n FROM depots WHERE school_id=? AND devoir_id=? AND deleted_at IS NULL', id), refMsg: 'Des élèves ont déjà déposé un travail : confirmation explicite requise.', confirmable: true,
+    valider: (req, d) => {
+      if (!fkOk(req, 'classes', d.classe_id)) return 'Classe introuvable dans cette école';
+      if (!fkOk(req, 'matieres', d.matiere_id)) return 'Matière introuvable dans cette école';
+    }
   }
 };
 function verifierQuota(req) {
@@ -372,6 +406,15 @@ function listFiltre(req, ent) {
     const ens = req.t.get('SELECT id FROM enseignants WHERE school_id=? AND user_id=?', req.school_id, req.user.id);
     where.push('EXISTS (SELECT 1 FROM affectations a WHERE a.school_id=t.school_id AND a.classe_id=t.classe_id AND a.enseignant_id=? AND a.deleted_at IS NULL)'); args.push(ens ? ens.id : -1);
   }
+  if (req.role === 'enseignant' && ent === 'classes') {
+    const ens = req.t.get('SELECT id FROM enseignants WHERE school_id=? AND user_id=?', req.school_id, req.user.id);
+    where.push('EXISTS (SELECT 1 FROM affectations a WHERE a.school_id=t.school_id AND a.classe_id=t.id AND a.enseignant_id=? AND a.deleted_at IS NULL)'); args.push(ens ? ens.id : -1);
+  }
+  if (['eleve', 'parent'].includes(req.role) && ent === 'classes') {
+    const col = req.role === 'eleve' ? 'e.user_id' : 'e.parent_user_id';
+    where.push(`t.id IN (SELECT e.classe_id FROM eleves e WHERE e.school_id=t.school_id AND e.deleted_at IS NULL AND ${col}=?)`);
+    args.push(req.user.id);
+  }
   return { where: where.join(' AND '), args };
 }
 const ENRICH = {
@@ -417,10 +460,17 @@ function mkCrud(ent) {
     if (!cfg.lire.includes(req.role)) return bad(res, 'Accès refusé pour ce rôle', 403);
     const r = req.t.get(`${ENRICH[ent] || `SELECT t.* FROM ${ent} t`} WHERE t.id=? AND t.school_id=? AND t.deleted_at IS NULL`, req.params.id, req.school_id);
     if (!r) return bad(res, 'Introuvable', 404);
-    if (['eleve', 'parent'].includes(req.role)) {
+    if (['eleve', 'parent'].includes(req.role) && ent !== 'matieres') {
       const col = req.role === 'eleve' ? 'user_id' : 'parent_user_id';
-      const ok = req.t.get(`SELECT 1 x FROM eleves WHERE school_id=? AND ${col}=? AND classe_id=? AND deleted_at IS NULL`, req.school_id, req.user.id, r.classe_id);
+      const cid = ent === 'classes' ? r.id : r.classe_id;
+      const ok = req.t.get(`SELECT 1 x FROM eleves WHERE school_id=? AND ${col}=? AND classe_id=? AND deleted_at IS NULL`, req.school_id, req.user.id, cid);
       if (!ok) return bad(res, 'Accès refusé', 403);
+    }
+    if (req.role === 'enseignant' && (ent === 'classes' || ent === 'eleves')) {
+      const ens = req.t.get('SELECT id FROM enseignants WHERE school_id=? AND user_id=?', req.school_id, req.user.id);
+      const cid = ent === 'classes' ? r.id : r.classe_id;
+      if (!ens || !nbRef(req, 'SELECT COUNT(*) n FROM affectations WHERE school_id=? AND enseignant_id=? AND classe_id=? AND deleted_at IS NULL', ens.id, cid))
+        return bad(res, 'Accès refusé', 403);
     }
     res.json(r);
   }));
@@ -434,7 +484,7 @@ function mkCrud(ent) {
     const keys = Object.keys(d);
     try {
       const r = req.t.run(`INSERT INTO ${ent} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, ...keys.map(k => d[k]));
-      U.audit(req.user, 'creation', ent, r.lastInsertRowid, null, { ...d, school_id: undefined });
+      U.audit(auditCtx(req), 'creation', ent, r.lastInsertRowid, null, { ...d, school_id: undefined });
       if (ent === 'devoirs') notifierDevoir(req, r.lastInsertRowid, d);
       if (ent === 'notes') notifierNote(req, r.lastInsertRowid);
       res.status(201).json(req.t.get(`SELECT * FROM ${ent} WHERE school_id=? AND id=?`, req.school_id, r.lastInsertRowid));
@@ -454,7 +504,7 @@ function mkCrud(ent) {
     catch (e) { if (/UNIQUE/.test(e.message)) return bad(res, 'Valeur déjà utilisée dans cette école (doublon)', 409); throw e; }
     const apres = req.t.get(`SELECT * FROM ${ent} WHERE school_id=? AND id=?`, req.school_id, req.params.id);
     const dA = {}, dN = {}; for (const k of keys) if (avant[k] !== apres[k]) { dA[k] = avant[k]; dN[k] = apres[k]; }
-    U.audit(req.user, 'modification', ent, +req.params.id, dA, dN);
+    U.audit(auditCtx(req), 'modification', ent, +req.params.id, dA, dN);
     if (ent === 'notes') notifierNote(req, +req.params.id);
     res.json(apres);
   }));
@@ -466,7 +516,7 @@ function mkCrud(ent) {
     if (n > 0 && !(cfg.confirmable && (req.query.confirm === '1' || (req.body && req.body.confirm))))
       return res.status(409).json({ error: cfg.refMsg || 'Entité référencée', references: n, confirmable: !!cfg.confirmable });
     req.t.run(`UPDATE ${ent} SET deleted_at=datetime('now') WHERE school_id=? AND id=?`, req.school_id, req.params.id);
-    U.audit(req.user, 'suppression', ent, +req.params.id, avant, null);
+    U.audit(auditCtx(req), 'suppression', ent, +req.params.id, avant, null);
     res.json({ ok: true });
   }));
 }
@@ -487,8 +537,8 @@ app.post('/api/users', auth, ecoleRequise, roles('admin'), wrap((req, res) => {
   const nb = nbRef(req, 'SELECT COUNT(*) n FROM users WHERE school_id=? AND deleted_at IS NULL');
   if (plan && nb >= plan.max_utilisateurs) return bad(res, `Quota de la formule « ${plan.libelle} » atteint (${plan.max_utilisateurs} comptes)`, 402);
   const pwd = req.body.password || genPwd();
-  const r = db.prepare('INSERT INTO users (school_id,email,password_hash,nom,prenom,role,telephone,must_change_password) VALUES (?,?,?,?,?,?,?,1)').run(req.school_id, email, U.hashPassword(pwd), nom, prenom, role, telephone || null);
-  U.audit(req.user, 'creation', 'users', r.lastInsertRowid, null, { email, role });
+  const r = req.t.run('INSERT INTO users (school_id,email,password_hash,nom,prenom,role,telephone,must_change_password) VALUES (?,?,?,?,?,?,?,1)', req.school_id, email, U.hashPassword(pwd), nom, prenom, role, telephone || null);
+  U.audit(auditCtx(req), 'creation', 'users', r.lastInsertRowid, null, { email, role });
   res.status(201).json({ id: r.lastInsertRowid, email, role, mot_de_passe_temporaire: pwd });
 }));
 app.put('/api/users/:id', auth, ecoleRequise, roles('admin'), wrap((req, res) => {
@@ -498,8 +548,8 @@ app.put('/api/users/:id', auth, ecoleRequise, roles('admin'), wrap((req, res) =>
   if (d.role && !['admin', 'enseignant', 'parent', 'eleve', 'comptable'].includes(d.role)) return bad(res, 'Rôle invalide');
   if (avant.id === req.user.id && (d.actif === 0 || (d.role && d.role !== 'admin'))) return bad(res, 'Vous ne pouvez pas vous retirer vos propres droits');
   const keys = Object.keys(d); if (keys.length) req.t.run(`UPDATE users SET ${keys.map(k => k + '=?').join(',')} WHERE school_id=? AND id=?`, ...keys.map(k => d[k]), req.school_id, req.params.id);
-  if (req.body.reset_password) { const p = genPwd(); req.t.run('UPDATE users SET password_hash=?, must_change_password=1 WHERE school_id=? AND id=?', U.hashPassword(p), req.school_id, req.params.id); U.audit(req.user, 'reset_mdp', 'users', avant.id); return res.json({ ok: true, mot_de_passe_temporaire: p }); }
-  U.audit(req.user, 'modification', 'users', avant.id, { nom: avant.nom, role: avant.role, actif: avant.actif }, d); res.json({ ok: true });
+  if (req.body.reset_password) { const p = genPwd(); req.t.run('UPDATE users SET password_hash=?, must_change_password=1 WHERE school_id=? AND id=?', U.hashPassword(p), req.school_id, req.params.id); U.audit(auditCtx(req), 'reset_mdp', 'users', avant.id); return res.json({ ok: true, mot_de_passe_temporaire: p }); }
+  U.audit(auditCtx(req), 'modification', 'users', avant.id, { nom: avant.nom, role: avant.role, actif: avant.actif }, d); res.json({ ok: true });
 }));
 app.delete('/api/users/:id', auth, ecoleRequise, roles('admin'), wrap((req, res) => {
   if (+req.params.id === req.user.id) return bad(res, 'Vous ne pouvez pas supprimer votre propre compte');
@@ -507,7 +557,7 @@ app.delete('/api/users/:id', auth, ecoleRequise, roles('admin'), wrap((req, res)
   if (!u) return bad(res, 'Introuvable', 404);
   req.t.run("UPDATE users SET deleted_at=datetime('now'), actif=0 WHERE school_id=? AND id=?", req.school_id, u.id);
   db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);
-  U.audit(req.user, 'suppression', 'users', u.id); res.json({ ok: true });
+  U.audit(auditCtx(req), 'suppression', 'users', u.id); res.json({ ok: true });
 }));
 
 // ------------------------------------------------------------------ inscriptions
@@ -525,19 +575,20 @@ app.post('/api/pre_inscriptions/:id/valider', auth, ecoleRequise, roles('admin',
     const n = nbRef(req, 'SELECT COUNT(*) n FROM eleves WHERE school_id=? AND classe_id=? AND deleted_at IS NULL', classeId);
     if (!c) return bad(res, 'Classe introuvable dans cette école'); if (n >= c.capacite_max) return bad(res, `Classe pleine (${n}/${c.capacite_max})`);
   }
-  let parent = db.prepare("SELECT * FROM users WHERE lower(email)=lower(?) AND deleted_at IS NULL").get(p.parent_email);
+  let parent = db.prepare("SELECT * FROM users WHERE lower(email)=lower(?)").get(p.parent_email);
   let mdp = null;
   if (parent && parent.school_id !== req.school_id) return bad(res, 'Cet email est déjà utilisé par un compte d\'une autre école', 409);
+  if (parent && parent.deleted_at) return bad(res, 'Cet email correspond à un compte désactivé', 409);
   if (!parent) {
     mdp = genPwd(); const [pn, ...rest] = p.parent_nom.split(' ');
-    parent = { id: db.prepare("INSERT INTO users (school_id,email,password_hash,nom,prenom,role,telephone,must_change_password,consentement_rgpd,consentement_date) VALUES (?,?,?,?,?,'parent',?,1,1,datetime('now'))")
-      .run(req.school_id, p.parent_email, U.hashPassword(mdp), rest.join(' ') || pn, pn, p.parent_telephone).lastInsertRowid };
+    parent = { id: req.t.run("INSERT INTO users (school_id,email,password_hash,nom,prenom,role,telephone,must_change_password,consentement_rgpd,consentement_date) VALUES (?,?,?,?,?,'parent',?,1,1,datetime('now'))",
+      req.school_id, p.parent_email, U.hashPassword(mdp), rest.join(' ') || pn, pn, p.parent_telephone).lastInsertRowid };
   }
   const matricule = 'E' + new Date().getFullYear() + String(Date.now()).slice(-5);
   const r = req.t.run(`INSERT INTO eleves (school_id,matricule,nom,prenom,date_naissance,adresse,antecedents_medicaux,parent_user_id,tuteur_nom,tuteur_telephone,classe_id,annee_entree,annee_scolaire)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, req.school_id, matricule, p.eleve_nom, p.eleve_prenom, p.date_naissance, p.adresse, p.antecedents_medicaux, parent.id, p.parent_nom, p.parent_telephone, classeId, p.annee_scolaire, p.annee_scolaire);
   req.t.run("UPDATE pre_inscriptions SET statut='validee', eleve_id=? WHERE school_id=? AND id=?", r.lastInsertRowid, req.school_id, p.id);
-  U.audit(req.user, 'validation', 'pre_inscriptions', p.id, { statut: 'en_attente' }, { statut: 'validee', eleve_id: r.lastInsertRowid });
+  U.audit(auditCtx(req), 'validation', 'pre_inscriptions', p.id, { statut: 'en_attente' }, { statut: 'validee', eleve_id: r.lastInsertRowid });
   U.notify(req.school_id, parent.id, 'Inscription validée', `${p.eleve_prenom} ${p.eleve_nom} est inscrit(e).`, '#/accueil', true);
   res.json({ ok: true, eleve_id: r.lastInsertRowid, matricule, classe_id: classeId, compte_parent_cree: !!mdp, mot_de_passe_temporaire: mdp });
 }));
@@ -545,11 +596,12 @@ app.post('/api/pre_inscriptions/:id/refuser', auth, ecoleRequise, roles('admin',
   const p = req.t.get('SELECT * FROM pre_inscriptions WHERE school_id=? AND id=? AND deleted_at IS NULL', req.school_id, req.params.id);
   if (!p) return bad(res, 'Introuvable', 404); if (p.statut !== 'en_attente') return bad(res, 'Déjà traitée');
   req.t.run("UPDATE pre_inscriptions SET statut='refusee', motif_refus=? WHERE school_id=? AND id=?", req.body.motif || null, req.school_id, p.id);
-  U.audit(req.user, 'refus', 'pre_inscriptions', p.id, { statut: 'en_attente' }, { statut: 'refusee' }); res.json({ ok: true });
+  U.audit(auditCtx(req), 'refus', 'pre_inscriptions', p.id, { statut: 'en_attente' }, { statut: 'refusee' }); res.json({ ok: true });
 }));
 app.delete('/api/pre_inscriptions/:id', auth, ecoleRequise, roles('admin'), wrap((req, res) => {
-  req.t.run("UPDATE pre_inscriptions SET deleted_at=datetime('now') WHERE school_id=? AND id=?", req.school_id, req.params.id);
-  U.audit(req.user, 'suppression', 'pre_inscriptions', +req.params.id); res.json({ ok: true });
+  const r = req.t.run("UPDATE pre_inscriptions SET deleted_at=datetime('now') WHERE school_id=? AND id=? AND deleted_at IS NULL", req.school_id, req.params.id);
+  if (!r.changes) return bad(res, 'Introuvable', 404);
+  U.audit(auditCtx(req), 'suppression', 'pre_inscriptions', +req.params.id); res.json({ ok: true });
 }));
 const ORDRE = ['CP', 'CE1', 'CE2', 'CM1', 'CM2'];
 function affectationAuto(req, niveau, dateNaissance) {
@@ -591,13 +643,14 @@ app.post('/api/eleves-import', auth, ecoleRequise, roles('admin', 'comptable'), 
       if (!o.nom || !o.prenom) { erreurs.push(`Ligne ${i + 2} : nom/prénom manquant`); return; }
       const mat = o.matricule || 'E' + new Date().getFullYear() + String(Date.now()).slice(-5) + i;
       if (req.t.get('SELECT 1 FROM eleves WHERE school_id=? AND matricule=?', req.school_id, mat)) { ignores++; return; }
+      verifierQuota(req);
       let cid = null; if (o.niveau) { const c = req.t.get('SELECT id FROM classes WHERE school_id=? AND niveau=? AND section=? AND annee_scolaire=? AND deleted_at IS NULL', req.school_id, o.niveau, o.section || 'A', an); cid = c ? c.id : null; }
       req.t.run('INSERT INTO eleves (school_id,matricule,nom,prenom,date_naissance,sexe,adresse,tuteur_nom,tuteur_telephone,classe_id,annee_entree,annee_scolaire) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
         req.school_id, mat, o.nom, o.prenom, o.date_naissance || null, o.sexe || null, o.adresse || null, o.tuteur_nom || null, o.tuteur_telephone || null, cid, an, an); cree++;
     });
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
-  U.audit(req.user, 'import_csv', 'eleves', null, null, { cree, ignores });
+  U.audit(auditCtx(req), 'import_csv', 'eleves', null, null, { cree, ignores });
   res.json({ cree, ignores, erreurs });
 }));
 
@@ -631,10 +684,10 @@ function peutVoirEleve(req, eleveId) {
   const e = req.t.get('SELECT * FROM eleves WHERE school_id=? AND id=? AND deleted_at IS NULL', req.school_id, eleveId);
   if (!e) return null;                                   // introuvable dans CETTE école
   const u = req.user;
-  if (['admin', 'comptable'].includes(u.role)) return e;
-  if (u.role === 'parent' && e.parent_user_id === u.id) return e;
-  if (u.role === 'eleve' && e.user_id === u.id) return e;
-  if (u.role === 'enseignant') {
+  if (['admin', 'comptable'].includes(req.role)) return e;
+  if (req.role === 'parent' && e.parent_user_id === u.id) return e;
+  if (req.role === 'eleve' && e.user_id === u.id) return e;
+  if (req.role === 'enseignant') {
     const ens = req.t.get('SELECT id FROM enseignants WHERE school_id=? AND user_id=?', req.school_id, u.id);
     if (ens && nbRef(req, 'SELECT COUNT(*) n FROM affectations WHERE school_id=? AND enseignant_id=? AND classe_id=? AND deleted_at IS NULL', ens.id, e.classe_id)) return e;
   }
@@ -652,7 +705,7 @@ app.get('/api/eleves/:id/bulletin.pdf', auth, ecoleRequise, wrap((req, res) => {
   const cl = req.t.get("SELECT niveau||' '||section n FROM classes WHERE school_id=? AND id=?", req.school_id, e.classe_id);
   const abs = req.t.get('SELECT COUNT(*) total, COALESCE(SUM(justifiee),0) justifiees FROM absences WHERE school_id=? AND eleve_id=? AND annee_scolaire=? AND deleted_at IS NULL', req.school_id, e.id, e.annee_scolaire);
   const pdf = bulletinPdf({ ecole: nomEcole(req), eleve: e, classe: cl ? cl.n : '-', annee: e.annee_scolaire, trimestre: t, lignes: m.lignes, moyenneGenerale: m.moyenne_generale, rang: r.rang, effectif: r.effectif, absences: abs });
-  U.audit(req.user, 'telechargement_bulletin', 'eleves', e.id);
+  U.audit(auditCtx(req), 'telechargement_bulletin', 'eleves', e.id);
   res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `inline; filename="bulletin-${e.matricule}-T${t}.pdf"`); res.send(pdf);
 }));
 function enfantsDe(req) {
@@ -699,7 +752,7 @@ app.post('/api/paiements', auth, ecoleRequise, roles('admin', 'comptable'), wrap
     db.exec('COMMIT');
   } catch (err) { db.exec('ROLLBACK'); throw err; }
   const p = req.t.get('SELECT * FROM paiements WHERE school_id=? AND id=?', req.school_id, pid);
-  U.audit(req.user, 'creation', 'paiements', pid, null, { montant: p.montant, eleve_id: e.id, recu: num });
+  U.audit(auditCtx(req), 'creation', 'paiements', pid, null, { montant: p.montant, eleve_id: e.id, recu: num });
   let message_id = null;
   if (e.parent_user_id) {
     const lien = `/api/paiements/${pid}/recu.pdf`;
@@ -721,12 +774,12 @@ app.put('/api/paiements/:id', auth, ecoleRequise, roles('admin', 'comptable'), w
   req.t.run('UPDATE paiements SET solde_apres=? WHERE school_id=? AND id=?', U.soldeEleve(req.school_id, a.eleve_id).solde, req.school_id, a.id);
   const ap = req.t.get('SELECT * FROM paiements WHERE school_id=? AND id=?', req.school_id, a.id);
   const dA = {}, dN = {}; for (const k of keys) if (a[k] !== ap[k]) { dA[k] = a[k]; dN[k] = ap[k]; }
-  U.audit(req.user, 'modification', 'paiements', a.id, dA, dN); res.json(ap);
+  U.audit(auditCtx(req), 'modification', 'paiements', a.id, dA, dN); res.json(ap);
 }));
 app.delete('/api/paiements/:id', auth, ecoleRequise, roles('admin', 'comptable'), wrap((req, res) => {
   const a = req.t.get('SELECT * FROM paiements WHERE school_id=? AND id=? AND deleted_at IS NULL', req.school_id, req.params.id); if (!a) return bad(res, 'Introuvable', 404);
   req.t.run("UPDATE paiements SET deleted_at=datetime('now') WHERE school_id=? AND id=?", req.school_id, a.id);
-  U.audit(req.user, 'suppression', 'paiements', a.id, a, null); res.json({ ok: true });
+  U.audit(auditCtx(req), 'suppression', 'paiements', a.id, a, null); res.json({ ok: true });
 }));
 app.get('/api/paiements/:id/recu.pdf', auth, ecoleRequise, wrap((req, res) => {
   const p = req.t.get('SELECT * FROM paiements WHERE school_id=? AND id=? AND deleted_at IS NULL', req.school_id, req.params.id); if (!p) return bad(res, 'Introuvable', 404);
@@ -752,7 +805,7 @@ app.post('/api/impayes/relancer', auth, ecoleRequise, roles('admin', 'comptable'
     U.sendSystemMessage({ schoolId: req.school_id, expediteurId: req.user.id, destinataires: [e.parent_user_id], eleveId: e.id, important: true,
       objet: `Rappel de paiement - ${e.prenom} ${e.nom}`, corps: `Un solde de ${U.fmtMontant(s.solde)} reste à régler pour ${e.prenom} ${e.nom}. Merci de régulariser votre situation.` }); n++;
   }
-  U.audit(req.user, 'relance_impayes', 'paiements', null, null, { relances: n }); res.json({ relances: n });
+  U.audit(auditCtx(req), 'relance_impayes', 'paiements', null, null, { relances: n }); res.json({ relances: n });
 }));
 app.get('/api/export/paiements.csv', auth, ecoleRequise, roles('admin', 'comptable'), wrap((req, res) => {
   const rows = req.t.all('SELECT p.numero_recu,p.date,e.matricule,e.nom,e.prenom,p.montant,p.mode,p.libelle,p.annee_scolaire FROM paiements p JOIN eleves e ON e.id=p.eleve_id AND e.school_id=p.school_id WHERE p.school_id=? AND p.deleted_at IS NULL ORDER BY p.date', req.school_id);
@@ -793,10 +846,13 @@ function fichierAutorise(req, id) {
   return false;
 }
 app.get('/api/fichiers/:id', auth, ecoleRequise, wrap((req, res) => {
-  const id = path.basename(req.params.id); const f = path.join(UPLOAD_DIR, 'ecole-' + req.school_id, id);
+  const id = path.basename(String(req.params.id || ''));
+  if (!/^[a-f0-9]{32}\.[a-z0-9]+$/i.test(id)) return bad(res, 'Introuvable', 404);
+  const f = path.join(UPLOAD_DIR, 'ecole-' + req.school_id, id);
   if (!fs.existsSync(f)) return bad(res, 'Introuvable', 404);
   if (!fichierAutorise(req, id)) return bad(res, 'Accès refusé', 403);
-  res.download(f, req.query.nom || id);
+  const dlName = path.basename(String(req.query.nom || id)) || id;
+  res.download(f, dlName);
 }));
 
 // ------------------------------------------------------------------ devoirs
@@ -831,7 +887,7 @@ app.post('/api/devoirs', auth, ecoleRequise, roles('admin', 'enseignant'), wrap(
   }
   const r = req.t.run('INSERT INTO devoirs (school_id,titre,description,matiere_id,classe_id,enseignant_id,date_remise,bareme,piece_jointe,piece_jointe_nom,annee_scolaire) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
     req.school_id, b.titre, b.description || null, b.matiere_id, b.classe_id, ens.id, b.date_remise, +b.bareme || 20, b.piece_jointe || null, b.piece_jointe_nom || null, req.school.annee_courante);
-  U.audit(req.user, 'creation', 'devoirs', r.lastInsertRowid, null, { titre: b.titre });
+  U.audit(auditCtx(req), 'creation', 'devoirs', r.lastInsertRowid, null, { titre: b.titre });
   notifierDevoir(req, r.lastInsertRowid, b);
   res.status(201).json(req.t.get('SELECT * FROM devoirs WHERE school_id=? AND id=?', req.school_id, r.lastInsertRowid));
 }));
@@ -839,7 +895,7 @@ app.post('/api/devoirs/:id/correction', auth, ecoleRequise, roles('admin', 'ense
   const dv = monDevoir(req, res, req.params.id); if (!dv) return;
   if (!req.body.fichier) return bad(res, 'Fichier requis');
   req.t.run('UPDATE devoirs SET correction_fichier=?, correction_nom=?, correction_publiee=1 WHERE school_id=? AND id=?', req.body.fichier, req.body.nom || 'correction', req.school_id, dv.id);
-  U.audit(req.user, 'correction_publiee', 'devoirs', dv.id);
+  U.audit(auditCtx(req), 'correction_publiee', 'devoirs', dv.id);
   for (const e of req.t.all('SELECT user_id,parent_user_id FROM eleves WHERE school_id=? AND classe_id=? AND deleted_at IS NULL', req.school_id, dv.classe_id)) for (const uid of [e.user_id, e.parent_user_id].filter(Boolean)) U.notify(req.school_id, uid, 'Correction disponible', dv.titre, '#/devoirs');
   res.json({ ok: true });
 }));
@@ -857,7 +913,7 @@ app.post('/api/depots/:id/noter', auth, ecoleRequise, roles('admin', 'enseignant
   const note = +req.body.note; if (isNaN(note) || note < 0 || note > dv.bareme) return bad(res, `La note doit être comprise entre 0 et ${dv.bareme}`);
   const publier = req.body.publier === undefined ? 1 : (req.body.publier ? 1 : 0);
   req.t.run('UPDATE depots SET note=?, commentaire_enseignant=?, note_publiee=? WHERE school_id=? AND id=?', note, req.body.commentaire || null, publier, req.school_id, dep.id);
-  U.audit(req.user, 'notation_devoir', 'depots', dep.id, { note: dep.note }, { note });
+  U.audit(auditCtx(req), 'notation_devoir', 'depots', dep.id, { note: dep.note }, { note });
   if (publier) { const e = req.t.get('SELECT user_id,parent_user_id FROM eleves WHERE school_id=? AND id=?', req.school_id, dep.eleve_id); for (const uid of [e.user_id, e.parent_user_id].filter(Boolean)) U.notify(req.school_id, uid, 'Note de devoir publiée', `${dv.titre} : ${note}/${dv.bareme}`, '#/devoirs'); }
   res.json({ ok: true });
 }));
@@ -939,8 +995,7 @@ function envoyerBrouillon(req, msgId, dests) {
   db.exec('BEGIN');
   try {
     req.t.run("UPDATE messages SET statut='envoye', thread_id=COALESCE(thread_id,id), sent_at=datetime('now') WHERE school_id=? AND id=? AND statut='brouillon'", req.school_id, msgId);
-    const ins = db.prepare('INSERT OR IGNORE INTO message_destinataires (school_id,message_id,user_id) VALUES (?,?,?)');
-    for (const d of dests) ins.run(req.school_id, msgId, d);
+    for (const d of dests) req.t.run('INSERT OR IGNORE INTO message_destinataires (school_id,message_id,user_id) VALUES (?,?,?)', req.school_id, msgId, d);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   const m = req.t.get('SELECT * FROM messages WHERE school_id=? AND id=?', req.school_id, msgId);
@@ -950,6 +1005,7 @@ app.post('/api/messages', auth, ecoleRequise, wrap((req, res) => {
   const b = req.body || {};
   if (!b.objet || !String(b.objet).trim()) return bad(res, 'L\'objet est obligatoire');
   if (!b.corps || !String(b.corps).trim()) return bad(res, 'Le message est vide');
+  if (b.eleve_id && !fkOk(req, 'eleves', b.eleve_id)) return bad(res, 'Élève introuvable dans cette école');
   const dests = [...new Set((b.destinataires || []).map(Number))];
   const brouillon = !!b.brouillon;
   if (!brouillon && !dests.length) return bad(res, 'Au moins un destinataire est requis');
@@ -965,14 +1021,13 @@ app.post('/api/messages', auth, ecoleRequise, wrap((req, res) => {
   try {
     id = req.t.run(`INSERT INTO messages (school_id,expediteur_id,objet,corps,pieces_jointes,eleve_id,thread_id,statut,important,type,annee_scolaire)
       VALUES (?,?,?,?,?,?,?,'brouillon',?,'message',?)`, req.school_id, req.user.id, b.objet, b.corps, JSON.stringify(b.pieces_jointes || []), b.eleve_id || null, thread, b.important ? 1 : 0, req.school.annee_courante).lastInsertRowid;
-    const ins = db.prepare('INSERT OR IGNORE INTO message_destinataires (school_id,message_id,user_id) VALUES (?,?,?)');
-    for (const d of dests) ins.run(req.school_id, id, d);
+    for (const d of dests) req.t.run('INSERT OR IGNORE INTO message_destinataires (school_id,message_id,user_id) VALUES (?,?,?)', req.school_id, id, d);
     if (!brouillon) req.t.run("UPDATE messages SET thread_id=COALESCE(thread_id,id), statut='envoye', sent_at=datetime('now') WHERE school_id=? AND id=?", req.school_id, id);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   if (brouillon) return res.status(201).json({ id, statut: 'brouillon' });
   for (const d of dests) U.notify(req.school_id, d, b.objet, String(b.corps).slice(0, 140), '#/messages', b.important);
-  U.audit(req.user, 'envoi_message', 'messages', id, null, { destinataires: dests });
+  U.audit(auditCtx(req), 'envoi_message', 'messages', id, null, { destinataires: dests });
   res.status(201).json({ id, statut: 'envoye' });
 }));
 app.put('/api/messages/:id', auth, ecoleRequise, wrap((req, res) => {
@@ -987,14 +1042,14 @@ app.put('/api/messages/:id', auth, ecoleRequise, wrap((req, res) => {
   req.t.run('UPDATE messages SET objet=COALESCE(?,objet), corps=COALESCE(?,corps), important=COALESCE(?,important), pieces_jointes=COALESCE(?,pieces_jointes) WHERE school_id=? AND id=?',
     b.objet || null, b.corps || null, b.important === undefined ? null : (b.important ? 1 : 0), b.pieces_jointes ? JSON.stringify(b.pieces_jointes) : null, req.school_id, m.id);
   if (Array.isArray(b.destinataires)) {
-    db.prepare('DELETE FROM message_destinataires WHERE school_id=? AND message_id=?').run(req.school_id, m.id);
-    for (const d of b.destinataires) db.prepare('INSERT OR IGNORE INTO message_destinataires (school_id,message_id,user_id) VALUES (?,?,?)').run(req.school_id, m.id, +d);
+    req.t.run('DELETE FROM message_destinataires WHERE school_id=? AND message_id=?', req.school_id, m.id);
+    for (const d of b.destinataires) req.t.run('INSERT OR IGNORE INTO message_destinataires (school_id,message_id,user_id) VALUES (?,?,?)', req.school_id, m.id, +d);
   }
   if (b.envoyer) {
-    const dests = db.prepare('SELECT user_id FROM message_destinataires WHERE school_id=? AND message_id=?').all(req.school_id, m.id).map(r => r.user_id);
+    const dests = req.t.all('SELECT user_id FROM message_destinataires WHERE school_id=? AND message_id=?', req.school_id, m.id).map(r => r.user_id);
     if (!dests.length) return bad(res, 'Au moins un destinataire est requis');
     envoyerBrouillon(req, m.id, dests);
-    U.audit(req.user, 'envoi_message', 'messages', m.id, null, { destinataires: dests });
+    U.audit(auditCtx(req), 'envoi_message', 'messages', m.id, null, { destinataires: dests });
     return res.json({ ok: true, statut: 'envoye' });
   }
   res.json({ ok: true, statut: 'brouillon' });
@@ -1003,8 +1058,8 @@ app.delete('/api/messages/:id', auth, ecoleRequise, wrap((req, res) => {
   const m = req.t.get('SELECT * FROM messages WHERE school_id=? AND id=?', req.school_id, req.params.id); if (!m) return bad(res, 'Introuvable', 404);
   if (m.expediteur_id === req.user.id) {
     if (m.statut === 'envoye') return bad(res, 'Un message envoyé est immuable : il ne peut être ni modifié ni supprimé', 403);
-    db.prepare('DELETE FROM message_destinataires WHERE school_id=? AND message_id=?').run(req.school_id, m.id);
-    db.prepare('DELETE FROM messages WHERE school_id=? AND id=?').run(req.school_id, m.id);
+    req.t.run('DELETE FROM message_destinataires WHERE school_id=? AND message_id=?', req.school_id, m.id);
+    req.t.run('DELETE FROM messages WHERE school_id=? AND id=?', req.school_id, m.id);
     return res.json({ ok: true });
   }
   const d = req.t.get('SELECT * FROM message_destinataires WHERE school_id=? AND message_id=? AND user_id=?', req.school_id, m.id, req.user.id);
@@ -1016,7 +1071,7 @@ app.get('/api/messages', auth, ecoleRequise, wrap((req, res) => {
   let rows;
   if (box === 'envoyes') rows = req.t.all(`SELECT m.*, (SELECT group_concat(us.prenom||' '||us.nom, ', ') FROM message_destinataires d JOIN users us ON us.id=d.user_id AND us.school_id=d.school_id WHERE d.school_id=m.school_id AND d.message_id=m.id) AS destinataires_noms FROM messages m WHERE m.school_id=? AND m.expediteur_id=? AND m.statut='envoye' ORDER BY m.sent_at DESC, m.id DESC`, sid, u);
   else if (box === 'brouillons') rows = req.t.all("SELECT m.*, (SELECT group_concat(d.user_id) FROM message_destinataires d WHERE d.school_id=m.school_id AND d.message_id=m.id) AS destinataires_ids FROM messages m WHERE m.school_id=? AND m.expediteur_id=? AND m.statut='brouillon' ORDER BY m.id DESC", sid, u);
-  else rows = req.t.all(`SELECT m.*, d.lu_at, us.prenom||' '||us.nom AS expediteur_nom FROM messages m JOIN message_destinataires d ON d.message_id=m.id AND d.user_id=? AND d.school_id=m.school_id JOIN users us ON us.id=m.expediteur_id AND us.school_id=m.school_id WHERE m.school_id=? AND m.statut='envoye' AND d.masque=0 ORDER BY m.sent_at DESC, m.id DESC`, u, sid);
+  else rows = req.t.all(`SELECT m.*, d.lu_at, us.prenom||' '||us.nom AS expediteur_nom FROM messages m JOIN message_destinataires d ON d.message_id=m.id AND d.user_id=? AND d.school_id=m.school_id JOIN users us ON us.id=m.expediteur_id AND (us.school_id=m.school_id OR us.role='super_admin') WHERE m.school_id=? AND m.statut='envoye' AND d.masque=0 ORDER BY m.sent_at DESC, m.id DESC`, u, sid);
   res.json(rows.map(r => ({ ...r, pieces_jointes: JSON.parse(r.pieces_jointes || '[]') })));
 }));
 app.get('/api/messagerie/non-lus', auth, ecoleRequise, wrap((req, res) => {
@@ -1024,7 +1079,7 @@ app.get('/api/messagerie/non-lus', auth, ecoleRequise, wrap((req, res) => {
     notifications: req.t.get('SELECT COUNT(*) n FROM notifications WHERE school_id=? AND user_id=? AND lu=0', req.school_id, req.user.id).n });
 }));
 app.get('/api/messages/:id', auth, ecoleRequise, wrap((req, res) => {
-  const m = req.t.get("SELECT m.*, us.prenom||' '||us.nom AS expediteur_nom FROM messages m JOIN users us ON us.id=m.expediteur_id AND us.school_id=m.school_id WHERE m.school_id=? AND m.id=?", req.school_id, req.params.id);
+  const m = req.t.get("SELECT m.*, us.prenom||' '||us.nom AS expediteur_nom FROM messages m JOIN users us ON us.id=m.expediteur_id AND (us.school_id=m.school_id OR us.role='super_admin') WHERE m.school_id=? AND m.id=?", req.school_id, req.params.id);
   if (!m) return bad(res, 'Introuvable', 404);
   const dest = req.t.get('SELECT * FROM message_destinataires WHERE school_id=? AND message_id=? AND user_id=?', req.school_id, m.id, req.user.id);
   const estExp = m.expediteur_id === req.user.id;
@@ -1037,7 +1092,7 @@ app.get('/api/messages/:id', auth, ecoleRequise, wrap((req, res) => {
 app.get('/api/messages/:id/fil', auth, ecoleRequise, wrap((req, res) => {
   const m = req.t.get('SELECT * FROM messages WHERE school_id=? AND id=?', req.school_id, req.params.id); if (!m) return bad(res, 'Introuvable', 404);
   const tid = m.thread_id || m.id;
-  const msgs = req.t.all("SELECT m.*, us.prenom||' '||us.nom AS expediteur_nom FROM messages m JOIN users us ON us.id=m.expediteur_id AND us.school_id=m.school_id WHERE m.school_id=? AND (m.thread_id=? OR m.id=?) AND m.statut='envoye' ORDER BY m.sent_at, m.id", req.school_id, tid, tid)
+  const msgs = req.t.all("SELECT m.*, us.prenom||' '||us.nom AS expediteur_nom FROM messages m JOIN users us ON us.id=m.expediteur_id AND (us.school_id=m.school_id OR us.role='super_admin') WHERE m.school_id=? AND (m.thread_id=? OR m.id=?) AND m.statut='envoye' ORDER BY m.sent_at, m.id", req.school_id, tid, tid)
     .filter(x => x.expediteur_id === req.user.id || req.t.get('SELECT 1 FROM message_destinataires WHERE school_id=? AND message_id=? AND user_id=?', req.school_id, x.id, req.user.id));
   if (!msgs.length) return bad(res, 'Accès refusé', 403);
   req.t.run('INSERT INTO acces_historique (school_id,user_id,message_id,thread_id) VALUES (?,?,?,?)', req.school_id, req.user.id, m.id, tid);
@@ -1050,10 +1105,10 @@ app.post('/api/annonces', auth, ecoleRequise, roles('admin'), wrap((req, res) =>
   const map = { tous: ['parent', 'eleve', 'enseignant', 'comptable', 'admin'], parents: ['parent'], enseignants: ['enseignant'], eleves: ['eleve'] };
   const ids = req.t.all(`SELECT id FROM users WHERE school_id=? AND actif=1 AND deleted_at IS NULL AND role IN (${map[aud].map(() => '?').join(',')})`, req.school_id, ...map[aud]).map(r => r.id).filter(i => i !== req.user.id);
   const id = U.sendSystemMessage({ schoolId: req.school_id, expediteurId: req.user.id, destinataires: ids, objet, corps, important: true, type: 'annonce', audience: aud });
-  U.audit(req.user, 'annonce', 'messages', id, null, { audience: aud, destinataires: ids.length }); res.status(201).json({ id, destinataires: ids.length });
+  U.audit(auditCtx(req), 'annonce', 'messages', id, null, { audience: aud, destinataires: ids.length }); res.status(201).json({ id, destinataires: ids.length });
 }));
 app.get('/api/annonces', auth, ecoleRequise, wrap((req, res) => {
-  res.json(req.t.all(`SELECT m.id,m.objet,m.corps,m.audience,m.sent_at, us.prenom||' '||us.nom expediteur_nom FROM messages m JOIN users us ON us.id=m.expediteur_id AND us.school_id=m.school_id
+  res.json(req.t.all(`SELECT m.id,m.objet,m.corps,m.audience,m.sent_at, us.prenom||' '||us.nom expediteur_nom FROM messages m JOIN users us ON us.id=m.expediteur_id AND (us.school_id=m.school_id OR us.role='super_admin')
     WHERE m.school_id=? AND m.type='annonce' AND (m.expediteur_id=? OR EXISTS (SELECT 1 FROM message_destinataires d WHERE d.school_id=m.school_id AND d.message_id=m.id AND d.user_id=?)) ORDER BY m.id DESC LIMIT 50`, req.school_id, req.user.id, req.user.id));
 }));
 app.get('/api/notifications', auth, ecoleRequise, wrap((req, res) => res.json(req.t.all('SELECT * FROM notifications WHERE school_id=? AND user_id=? ORDER BY id DESC LIMIT 50', req.school_id, req.user.id))));
@@ -1082,7 +1137,7 @@ app.get('/api/audit', auth, ecoleRequise, roles('admin'), wrap((req, res) => {
   res.json(req.t.all(`SELECT * FROM audit_log WHERE school_id=? ${q.length ? 'AND ' + q.join(' AND ') : ''} ORDER BY id DESC LIMIT 300`, ...a));
 }));
 app.get('/api/journal-envois', auth, ecoleRequise, roles('admin', 'comptable'), wrap((req, res) => res.json(req.t.all('SELECT j.*, u.email AS dest_email FROM journal_envois j LEFT JOIN users u ON u.id=j.destinataire_id AND u.school_id=j.school_id WHERE j.school_id=? ORDER BY j.id DESC LIMIT 200', req.school_id))));
-app.get('/api/acces-historique', auth, ecoleRequise, roles('admin'), wrap((req, res) => res.json(req.t.all('SELECT a.*, u.email FROM acces_historique a JOIN users u ON u.id=a.user_id AND u.school_id=a.school_id WHERE a.school_id=? ORDER BY a.id DESC LIMIT 200', req.school_id))));
+app.get('/api/acces-historique', auth, ecoleRequise, roles('admin'), wrap((req, res) => res.json(req.t.all("SELECT a.*, u.email FROM acces_historique a JOIN users u ON u.id=a.user_id AND (u.school_id=a.school_id OR u.role='super_admin') WHERE a.school_id=? ORDER BY a.id DESC LIMIT 200", req.school_id))));
 app.get('/api/annees', auth, ecoleRequise, wrap((req, res) => res.json({ courante: req.school.annee_courante })));
 app.post('/api/annees/nouvelle', auth, ecoleRequise, roles('admin'), wrap((req, res) => {
   const a = req.body.annee; if (!/^\d{4}-\d{4}$/.test(a || '') || +a.slice(5) !== +a.slice(0, 4) + 1) return bad(res, 'Format attendu : 2027-2028');
@@ -1096,7 +1151,7 @@ app.post('/api/annees/nouvelle', auth, ecoleRequise, roles('admin'), wrap((req, 
       req.t.run('INSERT INTO grille_tarifaire (school_id,libelle,type,montant,niveau,echeance,annee_scolaire) VALUES (?,?,?,?,?,?,?)', req.school_id, g.libelle, g.type, g.montant, g.niveau, null, a);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
-  U.audit(req.user, 'nouvelle_annee', 'schools', req.school_id, { annee: ancienne }, { annee: a });
+  U.audit(auditCtx(req), 'nouvelle_annee', 'schools', req.school_id, { annee: ancienne }, { annee: a });
   res.json({ ok: true, annee: a, note: 'Les données de l\'année précédente sont conservées (historique).' });
 }));
 app.get('/api/parametres', auth, ecoleRequise, roles('admin'), wrap((req, res) => {
@@ -1108,7 +1163,7 @@ app.put('/api/parametres', auth, ecoleRequise, roles('admin'), wrap((req, res) =
   const d = {}; for (const k of Object.keys(map)) if (req.body[k] !== undefined) d[map[k]] = String(req.body[k]);
   if (!Object.keys(d).length) return bad(res, 'Aucune modification');
   db.prepare(`UPDATE schools SET ${Object.keys(d).map(k => k + '=?').join(',')} WHERE id=?`).run(...Object.values(d), req.school_id);
-  U.audit(req.user, 'modification', 'schools', req.school_id, null, d); res.json({ ok: true });
+  U.audit(auditCtx(req), 'modification', 'schools', req.school_id, null, d); res.json({ ok: true });
 }));
 app.get('/api/rgpd/export', auth, ecoleRequise, wrap((req, res) => {
   const data = { utilisateur: pub(req.user), ecole: ecolePub(req.school), enfants: enfantsDe(req),
@@ -1122,7 +1177,7 @@ app.post('/api/rgpd/effacement/:id', auth, ecoleRequise, roles('admin'), wrap((r
   req.t.run("UPDATE users SET nom='Anonyme', prenom='Utilisateur', email=?, telephone=NULL, actif=0, deleted_at=datetime('now') WHERE school_id=? AND id=?", `efface-${u.id}-${req.school_id}@anonyme.invalid`, req.school_id, u.id);
   db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);
   req.t.run('UPDATE eleves SET tuteur_nom=NULL, tuteur_telephone=NULL WHERE school_id=? AND parent_user_id=?', req.school_id, u.id);
-  U.audit(req.user, 'effacement_rgpd', 'users', u.id, { email: u.email }, null); res.json({ ok: true });
+  U.audit(auditCtx(req), 'effacement_rgpd', 'users', u.id, { email: u.email }, null); res.json({ ok: true });
 }));
 
 // ------------------------------------------------------------------ statique + erreurs

@@ -1,9 +1,10 @@
 'use strict';
 /**
- * Jeu de démonstration. Par défaut (mode mono-école, conforme au cahier des charges) :
- * une seule école, aucun super-administrateur. MODE=saas ajoute deux écoles de test.
+ * Jeu de démonstration. Par défaut (mode multi-écoles / SaaS) :
+ * super-administrateur + 3 écoles (A active, B active pour les tests d'isolation, C suspendue).
+ * MODE=mono permet de limiter l'initialisation à un seul établissement.
  */
-const MONO = process.env.MODE !== 'saas';
+const MONO = process.env.MODE === 'mono';
 const db = require('./db');
 const U = require('./util');
 
@@ -113,6 +114,8 @@ function run() {
     const pid = utilisateur(B.id, `parent${i}@el-manar.tn`, 'Manar', 'Parent' + i, 'parent');
     elevesB.push(eleve(B.id, { parent: pid, nom: 'B-Élève' + i, prenom: 'B-' + i, matricule: 'B2026' + String(i).padStart(3, '0'), classe: B.classes[i % 5] }));
   }
+  const evB = ev.run(B.id, 'Contrôle T1 El Manar', 'controle', 1, B.classes[1], B.mats[0], '2026-11-10', 20, AN).lastInsertRowid;
+  nt.run(B.id, evB, elevesB[0], 15.5, AN);
   paiement(B.id, elevesB[0], 250, 'especes', '2026-10-05', B.adminId);
   U.sendSystemMessage({ schoolId: B.id, expediteurId: B.adminId, destinataires: db.prepare('SELECT id FROM users WHERE school_id=? AND id<>?').all(B.id, B.adminId).map(r => r.id), objet: 'Annonce El Manar', corps: 'Réunion des parents samedi à 9h.', important: true, type: 'annonce', audience: 'tous' });
 

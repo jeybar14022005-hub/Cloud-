@@ -1,7 +1,8 @@
-# Gestion d'école primaire — application web
+# Gestion d'école primaire — SaaS multi-écoles
 
-Application web de gestion d'une école primaire, **déploiement mono-école** conforme au cahier
-des charges. Un mode `MODE=saas` (multi-écoles) subsiste uniquement pour les tests d'isolation.
+Application web de gestion d'école primaire en **mode SaaS multi-écoles par défaut** (`MODE=saas`),
+avec isolation stricte des données entre établissements conforme au guide « Isolation entre écoles »
+(`docs/ISOLATION-MULTI-ECOLES.md`). Un mode `MODE=mono` (établissement unique) reste disponible en option.
 
 > Déploiement et sauvegardes : `docs/DEPLOIEMENT.md`. Audit QA et corrections : `docs/RAPPORT-QA.md`.
 
@@ -41,7 +42,7 @@ reconnaissables (`E2026…` pour A, `B-Élève1…` pour B).
 ## 2. Tests
 
 ```bash
-npm test          # 62 tests : isolation A↔B dans les deux sens, garde-fou, quotas, règles métier, PDF
+npm test          # 72 tests : isolation A↔B dans les deux sens, garde-fou, FK inter-écoles, quotas, règles métier, PDF
 ```
 Les tests couvrent l'**isolation entre écoles** (lecture, écriture, listes, fichiers,
 messagerie, dans les deux sens), le garde-fou central, les quotas d'abonnement, la suspension
@@ -87,7 +88,7 @@ public/
   css/app.css design responsive, mode sombre, accessibilité AA
   js/app.js   SPA : routeur, vues par rôle, formulaires, calendrier
   sw.js       service worker (coque hors-ligne, données jamais mises en cache)
-tests/run.js  87 tests d'acceptation
+tests/run.js  72 tests d'acceptation et d'isolation A↔B
 ```
 
 Stack : Node.js + Express + SQLite (better-sqlite3). Aucune dépendance front, PWA installable.

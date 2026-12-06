@@ -1,18 +1,20 @@
 # Déploiement et exploitation
 
 ## Mode d'exécution
-- `MODE=mono` (défaut) : **un seul établissement**, conforme au cahier des charges. L'espace
-  éditeur SaaS (`/api/ecoles`) répond 404 et le jeu de démonstration ne crée qu'une école.
-- `MODE=saas` : mode historique multi-écoles, réservé aux tests d'isolation (`tests/run.js`).
+- `MODE=saas` (défaut) : **multi-écoles (SaaS)** avec isolation stricte par `school_id`, espace
+  éditeur (`/api/ecoles`) réservé au `super_admin`, et jeu de démonstration à 3 écoles
+  (École A active, École B active, École C suspendue).
+- `MODE=mono` (optionnel) : **un seul établissement**. L'espace éditeur SaaS (`/api/ecoles`)
+  répond 404 et le jeu de démonstration ne crée qu'une école.
 
 ## Déploiement sur Render
 Un Blueprint `render.yaml` est fourni à la racine du dépôt :
 - **Blueprint** : dans Render → *New* → *Blueprint*, sélectionner ce dépôt. Il configure
   automatiquement `rootDir: ecole-app`, `buildCommand: npm ci --omit=dev`,
-  `startCommand: node src/server.js`, `healthCheckPath: /healthz`, `NODE_VERSION=22` et `NODE_ENV=production`.
-- **Service manuel** : `Root Directory` = `ecole-app` (un `package.json` racine relaie aussi
-  les commandes si le champ reste vide), `Build Command` = `npm ci --omit=dev`,
-  `Start Command` = `npm start` (ou `node server.js` / `node src/server.js`),
+  `startCommand: node src/server.js`, `healthCheckPath: /healthz`, `NODE_VERSION=22`, `MODE=saas` et `NODE_ENV=production`.
+- **Service manuel** : `Root Directory` = `ecole-app` (un `package.json` et un `package-lock.json`
+  à la racine relaient aussi `npm ci --omit=dev` et `npm start` si le champ reste vide),
+  `Build Command` = `npm ci --omit=dev`, `Start Command` = `npm start` (ou `node server.js` / `node src/server.js`),
   `Health Check Path` = `/healthz`.
 - **Port** : lu depuis `process.env.PORT` (10000 par défaut sur Render), écoute sur `0.0.0.0`.
 - **Persistance (plan payant)** : monter un *Persistent Disk* sur `/var/data` et définir

@@ -1,6 +1,6 @@
 'use strict';
 // Audit QA — matrice de conformité au cahier des charges (mono-école).
-process.env.DB_PATH = ':memory:'; process.env.NO_SEED = '1';
+process.env.DB_PATH = ':memory:'; process.env.NO_SEED = '1'; process.env.MODE = 'mono';
 process.env.UPLOAD_DIR = require('os').tmpdir() + '/ecole-audit-up';
 const http = require('http'); const fs = require('fs'); const path = require('path');
 const db = require('../src/db'); require('../src/seed').run();
