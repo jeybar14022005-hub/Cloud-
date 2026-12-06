@@ -28,6 +28,8 @@ const nom = p.nom_ecole || 'Mon école';
 db.exec('BEGIN');
 try {
   db.prepare('INSERT OR REPLACE INTO plans (code,libelle,prix_mensuel,max_eleves,max_utilisateurs) VALUES (?,?,?,?,?)').run('basic', 'Essentiel', 49, 150, 15);
+  db.prepare('INSERT OR REPLACE INTO plans (code,libelle,prix_mensuel,max_eleves,max_utilisateurs) VALUES (?,?,?,?,?)').run('standard', 'Standard', 99, 500, 60);
+  db.prepare('INSERT OR REPLACE INTO plans (code,libelle,prix_mensuel,max_eleves,max_utilisateurs) VALUES (?,?,?,?,?)').run('premium', 'Premium', 179, 2000, 250);
   const schoolId = db.prepare(`INSERT INTO schools (id,slug,name,status,plan,annee_courante,adresse,telephone,url_publique)
     VALUES (1,'mon-ecole',?,'active','basic',?,?,?,?)`).run(nom, annee, p.adresse_ecole || null, p.telephone_ecole || null, p.url_publique || null).lastInsertRowid;
 
@@ -49,3 +51,4 @@ try {
   console.log(`\nMigration terminée : « ${nom} » est l'école n°${schoolId} (${annee}).`);
   console.log('Anciennes données conservées, filtrage par school_id actif.');
 } catch (e) { db.exec('ROLLBACK'); console.error('Migration échouée :', e.message); process.exit(1); }
+finally { try { src.close(); } catch {} try { db.close(); } catch {} }

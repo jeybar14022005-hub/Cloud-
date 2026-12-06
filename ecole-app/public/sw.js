@@ -1,5 +1,5 @@
 // Service worker : coque de l'application en cache, API toujours réseau d'abord.
-const CACHE = 'ecole-v2';
+const CACHE = 'ecole-v3';
 const SHELL = ['/', '/css/app.css', '/js/app.js', '/icons/icon.svg', '/manifest.webmanifest'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())); });

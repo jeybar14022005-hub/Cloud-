@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS users (
   consentement_date TEXT,
   must_change_password INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  deleted_at TEXT
+  deleted_at TEXT,
+  CHECK ((role = 'super_admin' AND school_id IS NULL) OR (role <> 'super_admin' AND school_id IS NOT NULL))
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -310,7 +311,8 @@ db.exec(TENANT_DDL);
 const IDX = [
   'eleves', 'classes', 'matieres', 'enseignants', 'salles', 'affectations', 'creneaux', 'evaluations',
   'notes', 'absences', 'paiements', 'grille_tarifaire', 'devoirs', 'depots', 'messages',
-  'message_destinataires', 'notifications', 'journal_envois', 'audit_log', 'acces_historique', 'pre_inscriptions', 'users'
+  'message_destinataires', 'notifications', 'journal_envois', 'audit_log', 'acces_historique',
+  'pre_inscriptions', 'users', 'abonnements_factures'
 ];
 for (const t of IDX) {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_${t}_school ON ${t}(school_id)`);

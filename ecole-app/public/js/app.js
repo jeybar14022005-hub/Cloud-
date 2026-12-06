@@ -1,11 +1,13 @@
 'use strict';
-/* Application web - gestion d'école primaire (mono-école). SPA sans dépendance. */
+/* Application web - gestion d'école primaire (SaaS multi-écoles). SPA sans dépendance. */
 (() => {
   // ------------------------------------------------------------------ utilitaires
   const $ = (s, r = document) => r.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const root = $('#app');
-  const S = { token: localStorage.getItem('token'), user: null, ecole: null, info: { ecole: 'École primaire' }, nav: false, cache: {} };
+  const S = { token: localStorage.getItem('token'), user: null, ecole: null, info: { ecole: 'Plateforme scolaire', mode: 'saas' }, nav: false, cache: {} };
+  const effRole = () => (S.user && S.user.role === 'super_admin' && S.ecole) ? 'admin' : (S.user ? S.user.role : null);
+  const homeHash = () => (S.user && S.user.role === 'super_admin' && !S.ecole) ? '#/ecoles' : '#/accueil';
   const ROLES = { super_admin: 'Éditeur SaaS', admin: 'Administration', enseignant: 'Enseignant', parent: 'Parent', eleve: 'Élève', comptable: 'Comptabilité' };
   const JOURS = ['', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
   const MODES = { especes: 'Espèces', virement: 'Virement', mobile_money: 'Mobile money', cheque: 'Chèque' };
@@ -68,7 +70,7 @@
 
   // ------------------------------------------------------------------ définition des entités (CRUD)
   const opt = (arr, v, l) => arr.map(x => ({ v: x[v], l: typeof l === 'function' ? l(x) : x[l] }));
-  async function ref(name, path) { S.cache[name] = await api(path); return S.cache[name]; }
+  async function ref(name, path) { const k = `${S.ecole ? S.ecole.id : 'global'}:${name}`; S.cache[k] = await api(path); return S.cache[k]; }
   const classeLbl = c => `${c.niveau} ${c.section}`;
 
   const ENTS = {
@@ -137,11 +139,12 @@
   // ------------------------------------------------------------------ tableau de bord
   async function viewHome() {
     if (S.user.role === 'super_admin' && !S.ecole) return viewEcoles();
-    const d = await api('/dashboard'); const u = S.user; let h = `<h1>Bonjour ${esc(u.prenom)} 👋</h1><p class="muted">${esc(d.ecole || S.info.ecole)} · Année ${esc(d.annee)} · ${ROLES[u.role]}</p>`;
-    if (['admin', 'comptable'].includes(u.role)) {
+    const d = await api('/dashboard'); const u = S.user; const r = effRole();
+    let h = `<h1>Bonjour ${esc(u.prenom)} 👋</h1><p class="muted">${esc(d.ecole || (S.ecole ? S.ecole.nom : S.info.ecole))} · Année ${esc(d.annee)} · ${ROLES[u.role]}</p>`;
+    if (['admin', 'comptable'].includes(r)) {
       h += `<div class="grid g4" style="margin:16px 0"><div class="stat hl"><div class="n">${d.eleves}</div><div class="l">Élèves inscrits</div></div><div class="stat"><div class="n">${d.classes}</div><div class="l">Classes</div></div><div class="stat"><div class="n">${money(d.encaisse)}</div><div class="l">Encaissé</div></div><div class="stat"><div class="n" style="color:var(--bad)">${money(d.impayes)}</div><div class="l">Impayés (${d.nb_impayes} élèves)</div></div></div>`;
       if (d.pre_inscriptions) h += `<div class="card"><b>${d.pre_inscriptions} pré-inscription(s) en attente</b> <a class="btn s p" href="#/inscriptions">Traiter</a></div>`;
-    } else if (u.role === 'enseignant') h += `<div class="grid g3" style="margin:16px 0"><div class="stat hl"><div class="n">${d.classes}</div><div class="l">Mes classes</div></div><div class="stat"><div class="n">${d.devoirs}</div><div class="l">Devoirs publiés</div></div></div>`;
+    } else if (r === 'enseignant') h += `<div class="grid g3" style="margin:16px 0"><div class="stat hl"><div class="n">${d.classes}</div><div class="l">Mes classes</div></div><div class="stat"><div class="n">${d.devoirs}</div><div class="l">Devoirs publiés</div></div></div>`;
     else {
       const kids = await api('/mes-enfants'); h += `<div class="grid g2" style="margin:16px 0">${kids.map(k => `<div class="card"><h2>${esc(k.prenom)} ${esc(k.nom)}</h2><p class="muted">${esc(k.classe_nom || 'Sans classe')} · ${esc(k.matricule)}</p>${k.finance ? `<p>Solde à payer : <b style="color:${k.finance.solde > 0 ? 'var(--bad)' : 'var(--ok)'}">${money(k.finance.solde)}</b></p>` : ''}</div>`).join('') || '<div class="card empty">Aucun élève rattaché à votre compte.</div>'}</div>`;
     }
@@ -153,7 +156,8 @@
   async function viewInscriptions() {
     const [rows, cl] = await Promise.all([api('/pre_inscriptions'), api('/classes')]);
     const lbl = { en_attente: 'warn', validee: 'ok', refusee: 'bad' };
-    setMain(`<div class="bar"><h1 class="grow">Inscriptions</h1><a class="btn" href="#/pre-inscription" target="_blank">Formulaire public ↗</a></div><div class="card tw"><table class="resp"><thead><tr><th>Élève</th><th>Niveau</th><th>Parent</th><th>Contact</th><th>Statut</th><th></th></tr></thead><tbody>
+    const pubUrl = S.ecole && S.ecole.slug ? `#/pre-inscription?ecole=${encodeURIComponent(S.ecole.slug)}` : '#/pre-inscription';
+    setMain(`<div class="bar"><h1 class="grow">Inscriptions</h1><a class="btn" href="${pubUrl}" target="_blank">Formulaire public ↗</a></div><div class="card tw"><table class="resp"><thead><tr><th>Élève</th><th>Niveau</th><th>Parent</th><th>Contact</th><th>Statut</th><th></th></tr></thead><tbody>
       ${rows.map(r => `<tr><td data-l="Élève">${esc(r.eleve_prenom)} ${esc(r.eleve_nom)}<div class="muted">${esc(r.date_naissance || '')}</div></td><td data-l="Niveau">${esc(r.niveau_souhaite || '-')}</td><td data-l="Parent">${esc(r.parent_nom)}</td><td data-l="Contact">${esc(r.parent_email)}<div class="muted">${esc(r.parent_telephone || '')}</div></td><td data-l="Statut"><span class="badge ${lbl[r.statut]}">${r.statut.replace('_', ' ')}</span></td>
       <td class="act">${r.statut === 'en_attente' ? `<button class="btn s p" data-v="${r.id}">Valider</button> <button class="btn s d" data-r="${r.id}">Refuser</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Aucune pré-inscription.</td></tr>'}</tbody></table></div>`);
     document.querySelector('tbody').onclick = ev => {
@@ -269,7 +273,7 @@
       const rows = await api('/messages?boite=' + box); const nl = rows.filter(r => box === 'reception' && !r.lu_at).length;
       $('#ml').innerHTML = rows.map(m => `<div class="msg ${box === 'reception' && !m.lu_at ? 'unread' : ''}" tabindex="0" role="button" data-id="${m.id}" data-b="${box}"><b>${m.important ? '❗ ' : ''}${esc(m.objet)} ${m.type === 'annonce' ? '<span class="badge">Annonce</span>' : ''}</b><div class="muted">${box === 'reception' ? 'De ' + esc(m.expediteur_nom) : box === 'envoyes' ? 'À ' + esc(m.destinataires_noms || '') : 'Brouillon'} · ${fdate(m.sent_at || m.created_at)}</div><div>${esc(m.corps.slice(0, 120))}${m.corps.length > 120 ? '…' : ''}</div></div>`).join('') || '<div class="empty">Aucun message.</div>';
     };
-    setMain(`<div class="bar"><h1 class="grow">Messagerie</h1>${S.user.role === 'admin' ? '<button class="btn" id="ann">📣 Annonce</button>' : ''}<button class="btn p" id="new">✉ Nouveau message</button></div>
+    setMain(`<div class="bar"><h1 class="grow">Messagerie</h1>${effRole() === 'admin' ? '<button class="btn" id="ann">📣 Annonce</button>' : ''}<button class="btn p" id="new">✉ Nouveau message</button></div>
       <div class="tabs" id="bx" role="tablist">${[['reception', 'Réception'], ['envoyes', 'Envoyés'], ['brouillons', 'Brouillons']].map(([k, l]) => `<button role="tab" data-b="${k}" aria-selected="${k === box}">${l}</button>`).join('')}</div><div id="ml"></div>`);
     await render();
     $('#bx').onclick = async e => { const b = e.target.closest('button'); if (!b) return; box = b.dataset.b; document.querySelectorAll('#bx button').forEach(x => x.setAttribute('aria-selected', x === b)); await render(); };
@@ -328,36 +332,44 @@
     const [p, an] = await Promise.all([api('/parametres'), api('/annees')]);
     setMain(`<h1>Paramètres</h1><div class="card"><h2>Établissement</h2>${formHtml([{ n: 'nom_ecole', l: 'Nom de l\'école' }, { n: 'url_publique', l: 'URL publique (HTTPS)' }, { n: 'adresse_ecole', l: 'Adresse' }, { n: 'telephone_ecole', l: 'Téléphone' }], p)}<button class="btn p" id="sv">Enregistrer</button></div>
       <div class="card"><h2>Année scolaire</h2><p>Année courante : <b>${esc(an.courante)}</b></p><p class="muted">Le passage à l'année suivante conserve tout l'historique (notes, paiements, classes) et reporte les classes et la grille tarifaire.</p><button class="btn" id="na">Passer à une nouvelle année…</button></div>`);
-    $('#sv').onclick = async () => { const o = {}; document.querySelectorAll('.card form [name]').forEach(el => o[el.name] = el.value); await api('/parametres', { method: 'PUT', body: o }); S.info = await api('/public/info'); toast('Paramètres enregistrés'); };
-    $('#na').onclick = () => { const y = +an.courante.slice(0, 4) + 1; modal('Nouvelle année scolaire', `<label for="ny">Année (AAAA-AAAA)</label><input id="ny" value="${y}-${y + 1}">`, { ok: 'Créer', onOk: async bg => { await api('/annees/nouvelle', { method: 'POST', body: { annee: bg.querySelector('#ny').value } }); toast('Nouvelle année activée'); route(); } }); };
+    $('#sv').onclick = async () => { const o = {}; document.querySelectorAll('.card form [name]').forEach(el => o[el.name] = el.value); await api('/parametres', { method: 'PUT', body: o }); const me = await api('/auth/me'); S.user = me; S.ecole = me.ecole || null; shell(); toast('Paramètres enregistrés'); route(); };
+    $('#na').onclick = () => { const y = +an.courante.slice(0, 4) + 1; modal('Nouvelle année scolaire', `<label for="ny">Année (AAAA-AAAA)</label><input id="ny" value="${y}-${y + 1}">`, { ok: 'Créer', onOk: async bg => { await api('/annees/nouvelle', { method: 'POST', body: { annee: bg.querySelector('#ny').value } }); const me = await api('/auth/me'); S.user = me; S.ecole = me.ecole || null; shell(); toast('Nouvelle année activée'); route(); } }); };
   }
   async function viewCompte() {
-    setMain(`<h1>Mon compte</h1><div class="card"><h2>${esc(S.user.prenom)} ${esc(S.user.nom)}</h2><p class="muted">${esc(S.user.email)} · ${ROLES[S.user.role]}</p></div><div class="card"><h2>Changer le mot de passe</h2>${formHtml([{ n: 'ancien', l: 'Mot de passe actuel', t: 'password', req: 1 }, { n: 'nouveau', l: 'Nouveau mot de passe (8 caractères min.)', t: 'password', req: 1 }])}<div class="err" id="pe" hidden></div><button class="btn p" id="pw">Modifier</button></div>
-      <div class="card"><h2>Mes données (RGPD)</h2><p class="muted">Vous pouvez télécharger l'ensemble de vos données personnelles. Pour exercer votre droit à l'effacement, contactez l'administration.</p><button class="btn" id="ex">Télécharger mes données</button></div>`);
+    setMain(`<h1>Mon compte</h1><div class="card"><h2>${esc(S.user.prenom)} ${esc(S.user.nom)}</h2><p class="muted">${esc(S.user.email)} · ${ROLES[S.user.role]}${S.ecole ? ' · ' + esc(S.ecole.nom) : ''}</p></div><div class="card"><h2>Changer le mot de passe</h2>${formHtml([{ n: 'ancien', l: 'Mot de passe actuel', t: 'password', req: 1 }, { n: 'nouveau', l: 'Nouveau mot de passe (8 caractères min.)', t: 'password', req: 1 }])}<div class="err" id="pe" hidden></div><button class="btn p" id="pw">Modifier</button></div>
+      ${S.ecole ? '<div class="card"><h2>Mes données (RGPD)</h2><p class="muted">Vous pouvez télécharger l\'ensemble de vos données personnelles. Pour exercer votre droit à l\'effacement, contactez l\'administration.</p><button class="btn" id="ex">Télécharger mes données</button></div>' : ''}`);
     $('#pw').onclick = async () => { const er = $('#pe'); er.hidden = true; try { await api('/auth/password', { method: 'POST', body: { ancien: $('[name=ancien]').value, nouveau: $('[name=nouveau]').value } }); S.user.must_change_password = false; toast('Mot de passe modifié'); $('[name=ancien]').value = ''; $('[name=nouveau]').value = ''; } catch (e) { er.textContent = e.message; er.hidden = false; } };
-    $('#ex').onclick = () => download('/api/rgpd/export', 'mes-donnees.json');
+    const ex = $('#ex'); if (ex) ex.onclick = () => download('/api/rgpd/export', 'mes-donnees.json');
   }
   async function viewNotifs() {
+    if (!S.ecole) { setMain('<h1>Notifications</h1><div class="card empty">Ouvrez une école pour consulter ses notifications.</div>'); return; }
     const n = await api('/notifications'); await api('/notifications/lues', { method: 'POST', body: {} }); updateBadges({ notifications: 0, messages: (await api('/messagerie/non-lus')).messages });
     setMain(`<h1>Notifications</h1>${n.map(x => `<div class="msg ${x.lu ? '' : 'unread'}"><b>${esc(x.titre)}</b><div class="muted">${fdate(x.created_at)}</div><div>${esc(x.corps || '')}</div></div>`).join('') || '<div class="card empty">Aucune notification.</div>'}`);
   }
 
   // ------------------------------------------------------------------ pages publiques
   function viewPreInscription() {
-    root.innerHTML = `<div class="login"><div class="box" style="max-width:640px"><div class="brand"><div class="logo">É</div><div><b>${esc(S.info.ecole)}</b><small>Pré-inscription en ligne · ${esc(S.info.annee || '')}</small></div></div><h1>Pré-inscrire mon enfant</h1><p class="muted">Votre demande sera étudiée par l'administration, qui vous enverra vos identifiants.</p>${formHtml([{ n: 'eleve_prenom', l: 'Prénom de l\'enfant', req: 1 }, { n: 'eleve_nom', l: 'Nom de l\'enfant', req: 1 }, { n: 'date_naissance', l: 'Date de naissance', t: 'date' }, { n: 'niveau_souhaite', l: 'Niveau souhaité', t: 'select', opts: ['CP', 'CE1', 'CE2', 'CM1', 'CM2'].map(x => ({ v: x, l: x })) }, { n: 'parent_nom', l: 'Nom du parent / tuteur', req: 1 }, { n: 'parent_email', l: 'E-mail', t: 'email', req: 1 }, { n: 'parent_telephone', l: 'Téléphone' }, { n: 'adresse', l: 'Adresse' }])}<label for="f_am">Antécédents médicaux (facultatif)</label><textarea id="f_am"></textarea><label><input type="checkbox" id="cons"> J'atteste être le représentant légal et je consens au traitement des données de mon enfant (RGPD) *</label><div class="err" id="pe" hidden></div><div class="okmsg" id="po" hidden></div><div class="bar" style="margin-top:14px"><a class="btn" href="#/login">← Connexion</a><button class="btn p" id="go">Envoyer la demande</button></div></div></div>`;
-    $('#go').onclick = async () => { const er = $('#pe'); er.hidden = true; const b = {}; root.querySelectorAll('form [name]').forEach(el => b[el.name] = el.value); b.antecedents_medicaux = $('#f_am').value; b.consentement = $('#cons').checked;
-      try { const r = await api('/public/pre-inscription', { method: 'POST', body: b }); $('#po').textContent = r.message; $('#po').hidden = false; $('#go').disabled = true; } catch (e) { er.textContent = e.message; er.hidden = false; } };
+    const slugMatch = location.hash.match(/ecole=([a-z0-9-]+)/);
+    const slug = slugMatch ? slugMatch[1] : (S.info.slug || '');
+    const inconnue = !!slugMatch && !S.info.slug;
+    root.innerHTML = `<div class="login"><div class="box" style="max-width:640px"><div class="brand"><div class="logo">É</div><div><b>${esc(S.info.ecole)}</b><small>Pré-inscription en ligne${S.info.annee ? ' · ' + esc(S.info.annee) : ''}</small></div></div><h1>Pré-inscrire mon enfant</h1>${inconnue ? '<div class="err">École introuvable. Vérifiez le lien transmis par votre établissement.</div><div class="bar" style="margin-top:14px"><a class="btn" href="#/login">← Connexion</a></div>' : `<p class="muted">Votre demande sera étudiée par l'administration, qui vous enverra vos identifiants.</p>${formHtml([{ n: 'eleve_prenom', l: 'Prénom de l\'enfant', req: 1 }, { n: 'eleve_nom', l: 'Nom de l\'enfant', req: 1 }, { n: 'date_naissance', l: 'Date de naissance', t: 'date' }, { n: 'niveau_souhaite', l: 'Niveau souhaité', t: 'select', opts: ['CP', 'CE1', 'CE2', 'CM1', 'CM2'].map(x => ({ v: x, l: x })) }, { n: 'parent_nom', l: 'Nom du parent / tuteur', req: 1 }, { n: 'parent_email', l: 'E-mail', t: 'email', req: 1 }, { n: 'parent_telephone', l: 'Téléphone' }, { n: 'adresse', l: 'Adresse' }])}<label for="f_am">Antécédents médicaux (facultatif)</label><textarea id="f_am"></textarea><label><input type="checkbox" id="cons"> J'atteste être le représentant légal et je consens au traitement des données de mon enfant (RGPD) *</label><div class="err" id="pe" hidden></div><div class="okmsg" id="po" hidden></div><div class="bar" style="margin-top:14px"><a class="btn" href="#/login">← Connexion</a><button class="btn p" id="go">Envoyer la demande</button></div>`}</div></div>`;
+    const go = $('#go'); if (go) go.onclick = async () => { const er = $('#pe'); er.hidden = true; const b = {}; root.querySelectorAll('form [name]').forEach(el => b[el.name] = el.value); if (slug) b.ecole = slug; b.antecedents_medicaux = $('#f_am').value; b.consentement = $('#cons').checked;
+      try { const r = await api('/public/pre-inscription', { method: 'POST', body: b }); $('#po').textContent = r.message; $('#po').hidden = false; go.disabled = true; } catch (e) { er.textContent = e.message; er.hidden = false; } };
   }
   function viewLogin() {
-    const isSaas = S.info.mode === 'saas';
+    const isSaas = S.info.mode !== 'mono';
+    const hasSlug = /ecole=[a-z0-9-]+/.test(location.hash);
+    const titre = (isSaas && !hasSlug) ? 'Plateforme scolaire' : S.info.ecole;
+    const sousTitre = (isSaas && !hasSlug) ? 'SaaS multi-écoles · données isolées par établissement' : `Espace de gestion · ${S.info.annee || ''}`;
+    const preUrl = (hasSlug && S.info.slug) ? `#/pre-inscription?ecole=${encodeURIComponent(S.info.slug)}` : '#/pre-inscription';
     const demos = isSaas
-      ? [['super@ecole.tn', 'Éditeur SaaS', 'Super2026!'], ['admin@ecole.tn', 'École A', 'Ecole2026!'], ['admin@el-manar.tn', 'École B', 'Ecole2026!'], ['compta@ecole.tn', 'Comptabilité', 'Ecole2026!'], ['prof.amel@ecole.tn', 'Enseignant', 'Ecole2026!'], ['parent1@mail.tn', 'Parent', 'Ecole2026!'], ['eleve1@ecole.tn', 'Élève', 'Ecole2026!']]
+      ? [['super@ecole.tn', 'Éditeur SaaS', 'Super2026!'], ['admin@ecole.tn', 'École A', 'Ecole2026!'], ['admin@el-manar.tn', 'École B', 'Ecole2026!'], ['compta@ecole.tn', 'Comptabilité', 'Ecole2026!'], ['prof.amel@ecole.tn', 'Enseignant A', 'Ecole2026!'], ['prof.sami@el-manar.tn', 'Enseignant B', 'Ecole2026!'], ['parent1@mail.tn', 'Parent A', 'Ecole2026!'], ['parent1@el-manar.tn', 'Parent B', 'Ecole2026!'], ['eleve1@ecole.tn', 'Élève A', 'Ecole2026!']]
       : [['admin@ecole.tn', 'Administration', 'Ecole2026!'], ['compta@ecole.tn', 'Comptabilité', 'Ecole2026!'], ['prof.amel@ecole.tn', 'Enseignant', 'Ecole2026!'], ['parent1@mail.tn', 'Parent', 'Ecole2026!'], ['eleve1@ecole.tn', 'Élève', 'Ecole2026!']];
-    root.innerHTML = `<main class="login" id="main"><div class="box"><div class="brand"><div class="logo">É</div><div><b>${esc(S.info.ecole)}</b><small>Espace de gestion · ${esc(S.info.annee || '')}</small></div></div><h1>Connexion</h1><form id="lf"><label for="em">E-mail</label><input id="em" type="email" autocomplete="username" required><label for="pw">Mot de passe</label><input id="pw" type="password" autocomplete="current-password" required><div class="err" id="le" hidden></div><button class="btn p" style="width:100%;margin-top:14px;justify-content:center">Se connecter</button></form><p style="text-align:center;margin-top:14px"><a href="#/pre-inscription">Pré-inscrire mon enfant</a></p>
+    root.innerHTML = `<main class="login" id="main"><div class="box"><div class="brand"><div class="logo">É</div><div><b>${esc(titre)}</b><small>${esc(sousTitre)}</small></div></div><h1>Connexion</h1><form id="lf"><label for="em">E-mail</label><input id="em" type="email" autocomplete="username" required><label for="pw">Mot de passe</label><input id="pw" type="password" autocomplete="current-password" required><div class="err" id="le" hidden></div><button class="btn p" style="width:100%;margin-top:14px;justify-content:center">Se connecter</button></form><p style="text-align:center;margin-top:14px"><a href="${preUrl}">Pré-inscrire mon enfant</a></p>
       <div class="demo"><b>Comptes de démonstration</b> (mot de passe : <code>Ecole2026!</code>${isSaas ? ' · éditeur : <code>Super2026!</code>' : ''})<br>${demos.map(([e, l, p]) => `<button type="button" data-e="${e}" data-p="${p}">${l}</button>`).join(' · ')}</div></div></main>`;
     root.querySelector('.demo').onclick = e => { const b = e.target.closest('button'); if (b) { $('#em').value = b.dataset.e; $('#pw').value = b.dataset.p || 'Ecole2026!'; } };
     $('#lf').onsubmit = async e => { e.preventDefault(); const er = $('#le'); er.hidden = true;
-      try { const r = await api('/auth/login', { method: 'POST', body: { email: $('#em').value, password: $('#pw').value } }); S.token = r.token; localStorage.setItem('token', r.token); S.user = r.user; S.ecole = r.ecole || null; location.hash = r.user.role === 'super_admin' ? '#/ecoles' : '#/accueil'; render(); }
+      try { const r = await api('/auth/login', { method: 'POST', body: { email: $('#em').value, password: $('#pw').value } }); S.token = r.token; localStorage.setItem('token', r.token); S.user = r.user; S.ecole = r.ecole || null; S.cache = {}; location.hash = homeHash(); render(); }
       catch (x) { er.textContent = x.message; er.hidden = false; } };
   }
 
@@ -392,6 +404,7 @@
       const b = ev.target.closest('button'); if (!b) return;
       if (b.dataset.open) {
         await api(`/ecoles/${b.dataset.open}/contexte`, { method: 'POST', body: {} });
+        S.cache = {};
         toast('École ouverte : vous intervenez en tant qu’administrateur');
         S.user = await api('/auth/me'); S.ecole = S.user.ecole; location.hash = '#/accueil'; shell(); route();
       }
@@ -401,11 +414,13 @@
           { n: 'plan', l: 'Formule', t: 'select', empty: false, opts: plans.map(p => ({ v: p.code, l: p.libelle })) },
           { n: 'subscription_end', l: "Fin d'abonnement", t: 'date' }, { n: 'annee_courante', l: 'Année scolaire' },
           { n: 'adresse', l: 'Adresse' }, { n: 'telephone', l: 'Téléphone' }, { n: 'contact_email', l: 'E-mail de contact', t: 'email' }];
-        modal('Gérer : ' + e.nom, formHtml(fs, e), { onOk: async bg => { await api('/ecoles/' + e.id, { method: 'PUT', body: readForm(bg, fs) }); toast('École mise à jour'); route(); } }); }
+        const init = { name: e.nom, status: e.status, plan: e.plan, subscription_end: e.abonnement_fin || '', annee_courante: e.annee || '', adresse: e.adresse || '', telephone: e.telephone || '', contact_email: e.contact_email || '' };
+        modal('Gérer : ' + e.nom, formHtml(fs, init), { onOk: async bg => { await api('/ecoles/' + e.id, { method: 'PUT', body: readForm(bg, fs) }); toast('École mise à jour'); route(); } }); }
     };
   }
   async function quitterEcole() {
     await api('/ecoles/contexte/quitter', { method: 'POST', body: {} });
+    S.cache = {};
     S.user = await api('/auth/me'); S.ecole = null; location.hash = '#/ecoles'; shell(); route();
   }
 
@@ -431,27 +446,30 @@
     const m = $('#mb'); if (m) { m.textContent = n.messages; m.hidden = !n.messages; }
   }
   function shell() {
-    const u = S.user; const cur = (location.hash.replace('#/', '') || 'accueil').split('?')[0];
+    const u = S.user; const cur = (location.hash.replace('#/', '') || (u.role === 'super_admin' && !S.ecole ? 'ecoles' : 'accueil')).split('?')[0];
     // Un super-admin qui a ouvert une école voit le menu de cette école, avec un bandeau de retour.
     const enEcole = u.role === 'super_admin' && !!S.ecole;
     const menuCourant = enEcole ? MENU.admin : MENU[u.role];
+    const brandName = S.ecole ? S.ecole.nom : (u.role === 'super_admin' ? 'Espace éditeur SaaS' : S.info.ecole);
+    const brandSub = S.ecole ? `Année ${S.ecole.annee || ''}` : 'Multi-écoles';
     const bandeau = enEcole ? `<div class="card" style="margin:0 0 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><b>Vous intervenez dans : ${esc(S.ecole.nom)}</b><span class="badge warn">Mode éditeur</span><span class="grow"></span><button class="btn s" id="quitter">Revenir à l'espace éditeur</button></div>` : '';
-    root.innerHTML = `<div class="shell"><aside class="side ${S.nav ? 'open' : ''}" id="side" aria-label="Navigation principale"><div class="brand"><div class="logo">É</div><div><b>${esc(S.info.ecole)}</b><small>Année ${esc(S.info.annee || '')}</small></div></div><nav class="nav">${menuCourant.map(m => m[0] === 'h' ? `<h4>${m[1]}</h4>` : `<a href="#/${m[0]}" ${m[0] === cur ? 'aria-current="page"' : ''}><span class="ico" aria-hidden="true">${m[1]}</span>${m[2]}${m[0] === 'messages' ? '<span class="dot badge" id="mb" hidden style="position:static;margin-left:auto"></span>' : ''}</a>`).join('')}</nav></aside>${S.nav ? '<div class="scrim" id="scrim"></div>' : ''}
-      <div class="main"><header class="top"><button class="iconbtn burger" id="bg" aria-label="Menu">☰</button><div class="grow"></div><a class="iconbtn" href="#/notifications" aria-label="Notifications" style="display:grid;place-items:center;text-decoration:none">🔔<span class="dot" id="nb" hidden></span></a><a class="userchip" href="#/compte" style="text-decoration:none;color:inherit"><div class="avatar">${esc((u.prenom[0] || '') + (u.nom[0] || ''))}</div><span>${esc(u.prenom)} ${esc(u.nom)}<br><small class="muted">${ROLES[u.role]}</small></span></a><button class="btn s" id="lo">Déconnexion</button></header><div class="content">${bandeau}<main id="main" tabindex="-1"></main></div></div></div>`;
+    root.innerHTML = `<div class="shell"><aside class="side ${S.nav ? 'open' : ''}" id="side" aria-label="Navigation principale"><div class="brand"><div class="logo">É</div><div><b>${esc(brandName)}</b><small>${esc(brandSub)}</small></div></div><nav class="nav">${menuCourant.map(m => m[0] === 'h' ? `<h4>${m[1]}</h4>` : `<a href="#/${m[0]}" ${m[0] === cur ? 'aria-current="page"' : ''}><span class="ico" aria-hidden="true">${m[1]}</span>${m[2]}${m[0] === 'messages' ? '<span class="dot badge" id="mb" hidden style="position:static;margin-left:auto"></span>' : ''}</a>`).join('')}</nav></aside>${S.nav ? '<div class="scrim" id="scrim"></div>' : ''}
+      <div class="main"><header class="top"><button class="iconbtn burger" id="bg" aria-label="Menu">☰</button><div class="grow"></div>${S.ecole ? '<a class="iconbtn" href="#/notifications" aria-label="Notifications" style="display:grid;place-items:center;text-decoration:none">🔔<span class="dot" id="nb" hidden></span></a>' : ''}<a class="userchip" href="#/compte" style="text-decoration:none;color:inherit"><div class="avatar">${esc((u.prenom[0] || '') + (u.nom[0] || ''))}</div><span>${esc(u.prenom)} ${esc(u.nom)}<br><small class="muted">${ROLES[u.role]}</small></span></a><button class="btn s" id="lo">Déconnexion</button></header><div class="content">${bandeau}<main id="main" tabindex="-1"></main></div></div></div>`;
     $('#lo').onclick = () => logout();
     const qb = $('#quitter'); if (qb) qb.onclick = () => quitterEcole(); $('#bg').onclick = () => { S.nav = !S.nav; shell(); route(); };
     const sc = $('#scrim'); if (sc) sc.onclick = () => { S.nav = false; shell(); route(); };
-    api('/messagerie/non-lus').then(updateBadges).catch(() => { });
+    if (S.ecole) api('/messagerie/non-lus').then(updateBadges).catch(() => { });
   }
   async function route() {
     if (!S.token) return;
-    const h = (location.hash.replace('#/', '') || 'accueil').split('?')[0];
+    const def = S.user.role === 'super_admin' && !S.ecole ? 'ecoles' : 'accueil';
+    const h = (location.hash.replace('#/', '') || def).split('?')[0];
     if (!$('#main') || !$('#side')) shell();
     document.querySelectorAll('.nav a').forEach(a => a.getAttribute('href') === '#/' + h ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
     const enEcole = S.user.role === 'super_admin' && !!S.ecole;
     const menuActif = enEcole ? MENU.admin : MENU[S.user.role];
     const allowed = new Set(['compte', 'notifications', ...menuActif.filter(m => m[0] !== 'h').map(m => m[0])]);
-    if (!allowed.has(h)) { location.hash = '#/accueil'; return; }
+    if (!allowed.has(h)) { location.hash = homeHash(); return; }
     $('#main').innerHTML = '<div class="empty">Chargement…</div>';
     try {
       if (S.user.must_change_password && h !== 'compte') { toast('Veuillez changer votre mot de passe temporaire'); location.hash = '#/compte'; return; }
@@ -467,14 +485,14 @@
   async function render() {
     try { const m = location.hash.match(/ecole=([a-z0-9-]+)/); S.info = await api('/public/info' + (m ? '?ecole=' + m[1] : '')); } catch (e) { }
     const h = location.hash;
-    if (h === '#/pre-inscription') return viewPreInscription();
-    if (!S.token) { if (h !== '#/login') location.hash = '#/login'; return viewLogin(); }
+    if (h.startsWith('#/pre-inscription')) return viewPreInscription();
+    if (!S.token) { if (!h.startsWith('#/login')) location.hash = '#/login'; return viewLogin(); }
     if (!S.user) { try { const me = await api('/auth/me'); S.user = me; S.ecole = me.ecole || null; } catch (e) { return viewLogin(); } }
-    if (h === '#/login' || !h) location.hash = '#/accueil';
+    if (h.startsWith('#/login') || !h) location.hash = homeHash();
     shell(); route();
   }
-  window.addEventListener('hashchange', () => { if (location.hash === '#/pre-inscription' || !S.token) return render(); S.nav = false; if (S.user) { if (!$('#main')) return render(); const sd = $('#side'); sd && sd.classList.remove('open'); const sc = $('#scrim'); sc && sc.remove(); route(); } });
-  setInterval(() => { if (S.token && S.user && document.visibilityState === 'visible') api('/messagerie/non-lus').then(updateBadges).catch(() => { }); }, 30000);
+  window.addEventListener('hashchange', () => { if (location.hash.startsWith('#/pre-inscription') || !S.token) return render(); S.nav = false; if (S.user) { if (!$('#main')) return render(); const sd = $('#side'); sd && sd.classList.remove('open'); const sc = $('#scrim'); sc && sc.remove(); route(); } });
+  setInterval(() => { if (S.token && S.user && S.ecole && document.visibilityState === 'visible') api('/messagerie/non-lus').then(updateBadges).catch(() => { }); }, 30000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { });
   render();
 })();

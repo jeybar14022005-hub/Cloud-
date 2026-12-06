@@ -10,7 +10,7 @@ de l'utilisateur connecté. **L'école vient de la session, jamais d'un paramèt
 
 ## 2. Étape 1 — lister les tables
 
-Tables **appartenant à une école** (22) : `users, enseignants, salles, classes, matieres,
+Tables **appartenant à une école** (23) : `users, enseignants, salles, classes, matieres,
 affectations, eleves, pre_inscriptions, creneaux, evaluations, notes, absences,
 grille_tarifaire, paiements, devoirs, depots, messages, message_destinataires,
 notifications, journal_envois, audit_log, acces_historique, abonnements_factures`.
@@ -59,7 +59,7 @@ Une connexion sans école (`pourEcole(null)`) ne peut lire que les tables global
 | Recherche et statistiques | Tableau de bord, impayés, effectifs : tous filtrés |
 | Tâches en arrière-plan | Relances d'impayés : l'école est passée **explicitement** (`sendSystemMessage({ schoolId })`), jamais déduite d'une session |
 | Doublons | `UNIQUE(school_id, matricule)`, `UNIQUE(school_id, numero_recu)` ; numérotation des reçus propre à chaque école |
-| Cache | Aucun cache serveur de données ; côté navigateur, le service worker ne met **jamais** en cache `/api/*` |
+| Cache | Aucun cache serveur de données ; côté navigateur, le cache mémoire SPA (`ref()`) est préfixé par l'identifiant de l'école et vidé lors d'un changement d'école ou d'une déconnexion ; le service worker ne met **jamais** en cache `/api/*` |
 | Noms d'utilisateur | E-mail unique dans toute la base (connexion sans ambiguïté entre écoles) |
 
 Points complémentaires vérifiés : messagerie (destinataires limités à l'école, message d'une
@@ -73,16 +73,18 @@ Deux écoles réelles sont livrées dans la démo : **École A** (`ecole-aboukac
 **École B** (`ecole-el-manar`), avec des noms reconnaissables (`E2026…` / `B-Élève1…`),
 1 directeur, 1 enseignant, 1 parent et des paiements et notes de chaque côté.
 
-Tests manuels puis automatisés (`npm test`, 62 tests) : connexion avec l'école A et tentative
-d'accès à **chaque** élément de l'école B, puis **l'inverse** (un test dans un seul sens ne
+Tests manuels puis automatisés (`npm test`, 72 tests, mode SaaS actif par défaut) : connexion avec l'école A et tentative
+d'accès à **chaque** élément de l'école B, puis **l'inverse (B → A)** (un test dans un seul sens ne
 prouve rien). Résultat attendu et vérifié : « refusé » (403) ou « introuvable » (404).
 
 ## 8. Étape 7 — automatiser
 
 `tests/run.js` rejoue ces vérifications à chaque exécution :
-- lecture : `eleves, classes, matieres, enseignants, creneaux, evaluations, grille_tarifaire, absences, devoirs` par identifiant, moyennes, bulletin PDF, situation financière, reçu PDF, comptes, pré-inscriptions, messages ;
-- écriture : créer un élève dans une classe de l'autre école, noter une évaluation de l'autre école, encaisser sur un élève de l'autre école, modifier/supprimer un paiement, justifier une absence, déposer un devoir, écrire à un utilisateur de l'autre école ;
-- listes : aucune liste de A ne contient une ligne de B (recherche de motifs `B-Élève`, `El Manar`, `B2026`).
+- lecture (A → B **et** B → A) : `eleves, classes, matieres, enseignants, salles, affectations, creneaux, evaluations, notes, grille_tarifaire, absences, devoirs` par identifiant, moyennes, bulletin PDF, situation financière, reçu PDF, comptes, pré-inscriptions, messages ;
+- écriture (A → B **et** B → A) : validation stricte de **toutes** les clés étrangères dans l'école (`enseignants.user_id`, `classes.enseignant_titulaire_id`, `affectations`, `eleves.classe_id/parent_user_id/user_id`, `evaluations`, `creneaux`, `notes`, `absences`, `devoirs`, `paiements`, `messages.eleve_id/destinataires`, `pre_inscriptions`) ;
+- listes, statistiques et exports CSV (`eleves-export.csv`, `export/paiements.csv`) : aucune fuite dans les deux sens ;
+- tâches de fond (`POST /api/impayes/relancer`) : notifications et rappels envoyés uniquement aux parents de l'école concernée ;
+- rôles dans l'école : enseignant limité à ses classes/élèves affectés, parent limité à ses propres enfants.
 
 ## 9. Les comptes
 
